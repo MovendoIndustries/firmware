@@ -1,18 +1,158 @@
-import { Button, VerticalBox } from "std-widgets.slint";
+export struct MapTile {
+    left: int,
+    top: int,
+    bitmap: image,
+}
 
 export component AppWindow inherits Window {
-    in-out property <int> counter: 42;
-    callback request-increase-value();
-    VerticalBox {
-        Text {
-            text: "Counter: \{root.counter}";
-        }
+    title: "Movendo Energia 1";
+    width: 320px;
+    height: 480px;
+    background: #e3e7e5;
+    in property <[MapTile]> tiles;
+    in property <float> heading;
+    in property <bool> demo;
+    in property <bool> has-fix: true;
+    in property <string> warning;
+    in property <int> scale-width;
+    in property <string> scale-label;
+    in property <int> zoom;
+    callback zoom-in();
+    callback zoom-out();
+    forward-focus: keys;
 
-        Button {
-            text: "Increase value";
-            clicked => {
-                root.request-increase-value();
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == "+" || event.text == "=" || event.text == Key.UpArrow) {
+                root.zoom-in();
+                return accept;
             }
+            if (event.text == "-" || event.text == Key.DownArrow) {
+                root.zoom-out();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    for tile in root.tiles: Image {
+        x: tile.left * 1px;
+        y: tile.top * 1px;
+        width: 256px;
+        height: 256px;
+        source: tile.bitmap;
+    }
+
+    // The exported arrow points 41.55 degrees west of north.
+    if root.has-fix: Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 48px;
+        height: 46.5px;
+        source: @image-url("NavArrow.svg");
+        transform-rotation: (root.heading + 41.55) * 1deg;
+    }
+
+    if root.demo: Rectangle {
+        x: 12px;
+        y: 12px;
+        width: 62px;
+        height: 26px;
+        border-radius: 6px;
+        background: #162e36;
+        Text {
+            text: "DEMO";
+            color: white;
+            font-size: 13px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 46px;
+        y: 12px;
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        background: #fff;
+        border-width: 1px;
+        border-color: #bac6c5;
+        Text {
+            text: "N";
+            color: #162e36;
+            font-size: 17px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.warning != "": Rectangle {
+        x: 16px;
+        y: parent.height - 110px;
+        width: parent.width - 32px;
+        height: 36px;
+        border-radius: 7px;
+        background: #162e36;
+        Text {
+            text: root.warning;
+            color: white;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: 14px;
+        }
+    }
+
+    Rectangle {
+        x: 12px;
+        visible: root.has-fix;
+        y: parent.height - 56px;
+        width: root.scale-width * 1px + 20px;
+        height: 44px;
+        background: #fff;
+        border-radius: 7px;
+        Text {
+            y: 3px;
+            height: 22px;
+            text: root.scale-label;
+            font-size: 15px;
+            font-weight: 700;
+            color: #162e36;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            x: 10px;
+            y: 31px;
+            width: root.scale-width * 1px;
+            height: 3px;
+            background: #162e36;
+            for side in [0, 1]: Rectangle {
+                x: side * (parent.width - self.width);
+                y: -5px;
+                width: 3px;
+                height: 6px;
+                background: #162e36;
+            }
+        }
+    }
+
+    Rectangle {
+        x: parent.width - 74px;
+        y: parent.height - 48px;
+        width: 62px;
+        height: 36px;
+        border-radius: 7px;
+        background: #162e36;
+        Text {
+            text: "Z " + root.zoom;
+            color: white;
+            font-size: 16px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
