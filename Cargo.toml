@@ -15,3 +15,6 @@ slint-build = "1.19.0"
 [profile.release]
 codegen-units = 1
 lto = true
+
+[dev-dependencies]
+tempfile = "3"

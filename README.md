@@ -28,7 +28,7 @@ In another terminal, run `printf '0.0002 0.0003 180\n' > /tmp/energia-gps`. With
 
 ## Load maps from an SD card
 
-Copy a trusted Web Mercator XYZ tile directory to the card. Use 256 × 256 PNGs at `<root>/<zoom>/<x>/<y>.png`, with zoom levels 0–22 and Y increasing southward. For example, copy the contents of `maps/demo` to `/media/sd/energia` and run
+Copy a trusted Web Mercator XYZ tile directory to the card. Use 256 × 256 PNGs at `<root>/<zoom>/<x>/<y>.png`, with zoom levels 0–22 and Y increasing southward. For example, copy the contents of `maps/demo` (including `DEMO.txt` to retain the DEMO label) to `/media/sd/energia` and run
 
 ```sh
 MOVENDO_MAP_DIR=/media/sd/energia cargo run

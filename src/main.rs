@@ -121,6 +121,7 @@ fn start(ui: &AppWindow, source: impl MapImport, gps: impl Gps + 'static) -> sli
         eprintln!("Cannot open map directory: {err}");
         PathBuf::new()
     });
+    ui.set_demo(!root.as_os_str().is_empty() && root.join("DEMO.txt").is_file());
     let levels = if root.as_os_str().is_empty() {
         vec![]
     } else {
@@ -132,7 +133,6 @@ fn start(ui: &AppWindow, source: impl MapImport, gps: impl Gps + 'static) -> sli
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ui = AppWindow::new()?;
     let root = env::var_os("MOVENDO_MAP_DIR").map(PathBuf::from);
-    ui.set_demo(root.is_none());
     let source = LocalDirectory(root.unwrap_or_else(|| PathBuf::from("maps/demo")));
     let gps = MockGps(env::var_os("MOVENDO_GPS_FILE").map(PathBuf::from));
     let _timer = start(&ui, source, gps);
@@ -160,8 +160,8 @@ mod tests {
         let window = MinimalSoftwareWindow::new(Default::default());
         slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
         let ui = AppWindow::new().unwrap();
-        ui.set_demo(true);
         let _poll = start(&ui, LocalDirectory("maps/demo".into()), MockGps(None));
+        assert!(ui.get_demo());
         ui.show().unwrap();
         window.set_size(slint::PhysicalSize::new(320, 480));
         assert_eq!(ui.get_zoom(), 15);
@@ -220,5 +220,31 @@ mod tests {
         ride.zoom = Zoom::new(vec![]);
         ride.refresh(&ui);
         assert_eq!(ui.get_warning(), "No offline map found");
+    }
+
+    #[test]
+    fn external_map_skips_empty_levels_and_preserves_demo_marker() {
+        let window = MinimalSoftwareWindow::new(Default::default());
+        slint::platform::set_platform(Box::new(Headless(window))).unwrap();
+        let ui = AppWindow::new().unwrap();
+        let card = tempfile::tempdir().unwrap();
+        let root = card.path();
+        for tile in ["14/8192/8192.png", "16/32768/32768.png"] {
+            let dest = root.join(tile);
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            std::fs::copy(PathBuf::from("maps/demo").join(tile), dest).unwrap();
+        }
+        std::fs::create_dir(root.join("15")).unwrap();
+        let source = || LocalDirectory(root.to_owned());
+        let poll = start(&ui, source(), MockGps(None));
+        assert!(!ui.get_demo());
+        assert_eq!(ui.get_zoom(), 14);
+        ui.invoke_zoom_in();
+        assert_eq!(ui.get_zoom(), 16);
+        drop(poll);
+
+        std::fs::copy("maps/demo/DEMO.txt", root.join("DEMO.txt")).unwrap();
+        let _poll = start(&ui, source(), MockGps(None));
+        assert!(ui.get_demo());
     }
 }

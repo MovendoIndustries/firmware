@@ -2340,6 +2340,7 @@ dependencies = [
  "slint",
  "slint-build",
  "slint-mapping",
+ "tempfile",
 ]
 
 [[package]]

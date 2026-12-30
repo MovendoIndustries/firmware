@@ -45,8 +45,31 @@ impl MapImport for LocalDirectory {
     }
 }
 
+fn is_coordinate(name: &std::ffi::OsStr, limit: u32) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    name.parse::<u32>()
+        .is_ok_and(|n| n < limit && name == n.to_string())
+}
+
+fn entries(path: &Path) -> impl Iterator<Item = std::fs::DirEntry> {
+    path.read_dir().into_iter().flatten().flatten()
+}
+
+fn has_tile(root: &Path, zoom: u8) -> bool {
+    let limit = 1u32 << zoom;
+    entries(&root.join(zoom.to_string())).any(|column| {
+        is_coordinate(&column.file_name(), limit)
+            && entries(&column.path()).any(|entry| {
+                let path = entry.path();
+                path.extension().is_some_and(|ext| ext == "png")
+                    && path.file_stem().is_some_and(|y| is_coordinate(y, limit))
+                    && path.is_file()
+            })
+    })
+}
+
 pub fn levels(root: &Path) -> Vec<u8> {
-    (0..=22)
-        .filter(|z| root.join(z.to_string()).is_dir())
-        .collect()
+    (0..=22).filter(|z| has_tile(root, *z)).collect()
 }
