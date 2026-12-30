@@ -1,7 +1,7 @@
 # Agent Instructions
 
 This project uses [Slint](https://slint.dev) for its user interface.
-It started from the [slint-rust-template](https://github.com/slint-ui/slint-rust-template) template.
+The Energia 1 desktop prototype uses Rust, a Slint map view and offline XYZ tiles. See README.md for controls and test data.
 This file may be older than the code.
 Where they disagree, trust the code, and update this file.
 
@@ -24,20 +24,6 @@ codex plugin add slint@slint
 # Other agents
 npx skills add slint-ui/ai-plugins --skill slint
 ```
-
-## Turning the Template Into a Project
-
-Check whether the project still carries parts of the template, and offer to replace them:
-
-- `README.md` still describes the template.
-  Rewrite it for this application: what it does, how to build and run it, and screenshots.
-- The Git history is the template's, for example when `git log` shows commits from the Slint developers.
-  Offer to start a fresh history, and ask before you remove the old one.
-- Names from the template, such as `slint-rust-template` in `Cargo.toml`, remain in the build files and code.
-- This file still describes the template.
-  Update it for this project, and remove this section when nothing of the template is left.
-
-Do nothing here if the project has already done these steps.
 
 ## Build and Run
 

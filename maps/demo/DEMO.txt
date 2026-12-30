@@ -1,0 +1,1 @@
+Fictional map for testing only. Keep this file with the tiles to display the DEMO label.
