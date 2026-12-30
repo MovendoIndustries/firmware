@@ -12,6 +12,7 @@ export component AppWindow inherits Window {
     in property <[MapTile]> tiles;
     in property <float> heading;
     in property <bool> demo;
+    in property <bool> companion-connected;
     in property <bool> has-fix: true;
     in property <string> warning;
     in property <int> scale-width;
@@ -51,6 +52,20 @@ export component AppWindow inherits Window {
         height: 46.5px;
         source: @image-url("NavArrow.svg");
         transform-rotation: (root.heading + 41.55) * 1deg;
+    }
+
+    if root.companion-connected: Rectangle {
+        x: parent.width - 88px;
+        y: 12px;
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        background: #1865d8;
+        Image {
+            width: 20px;
+            height: 20px;
+            source: @image-url("bluetooth.svg");
+        }
     }
 
     if root.demo: Rectangle {
@@ -123,6 +138,7 @@ export component AppWindow inherits Window {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+
         Rectangle {
             x: 10px;
             y: 31px;

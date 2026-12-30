@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod bluetooth;
 mod maps;
 mod navigation;
 
@@ -136,6 +138,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = LocalDirectory(root.unwrap_or_else(|| PathBuf::from("maps/demo")));
     let gps = MockGps(env::var_os("MOVENDO_GPS_FILE").map(PathBuf::from));
     let _timer = start(&ui, source, gps);
+    #[cfg(target_os = "linux")]
+    bluetooth::start(ui.as_weak());
     ui.run()?;
     Ok(())
 }
@@ -168,6 +172,8 @@ mod tests {
         assert_eq!(ui.get_tiles().row_count(), 4);
         assert!(ui.get_warning().is_empty());
 
+        assert!(!ui.get_companion_connected());
+        ui.set_companion_connected(true);
         if let Some(path) = env::var_os("MOVENDO_PREVIEW") {
             let mut pixels = vec![slint::Rgb8Pixel::default(); 320 * 480];
             assert!(window.draw_if_needed(|renderer| {
@@ -220,6 +226,7 @@ mod tests {
         ride.zoom = Zoom::new(vec![]);
         ride.refresh(&ui);
         assert_eq!(ui.get_warning(), "No offline map found");
+        assert!(ui.get_companion_connected());
     }
 
     #[test]
