@@ -2,11 +2,11 @@
 
 #[cfg(target_os = "linux")]
 mod bluetooth;
-mod maps;
-mod navigation;
 
-use maps::{LocalDirectory, MapBackend, MapImport, OfflineMap};
-use navigation::{Fix, Gps, Key, MockGps, Zoom, visible};
+use movendo_firmware::{
+    maps::{LocalDirectory, MapBackend, MapImport, OfflineMap},
+    navigation::{Fix, Gps, Key, MockGps, Zoom, visible},
+};
 use std::{cell::RefCell, env, path::PathBuf, rc::Rc, time::Duration};
 
 slint::include_modules!();
@@ -30,7 +30,18 @@ impl<M: MapBackend> Ride<M> {
             return;
         };
         ui.set_has_fix(true);
-        ui.set_heading(fix.heading);
+        ui.set_demo(self.map.demo(fix, z));
+        // Slint's software renderer ignores item rotation transforms. Rotate
+        // the unchanged SVG in its own coordinate system before rasterization.
+        // The supplied artwork points 41.55 degrees west of north.
+        let arrow = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="31" viewBox="0 0 32 31"><g transform="rotate({} 16 15.5)">{}</g></svg>"#,
+            fix.heading + 41.55,
+            include_str!("../ui/NavArrow.svg")
+        );
+        ui.set_nav_arrow(
+            slint::Image::load_from_svg_data(arrow.as_bytes()).expect("valid NavArrow"),
+        );
         let (width, label) = fix.scale(z);
         ui.set_scale_width(width);
         ui.set_scale_label(label.into());
@@ -109,7 +120,25 @@ fn connect(
             let Some(ui) = weak.upgrade() else { return };
             let fix = gps.fix();
             let mut state = ride.borrow_mut();
-            if state.fix != fix {
+            let changed = if let Some(levels) = state.map.reload() {
+                let current = state.zoom.current();
+                state.zoom = Zoom::new(levels);
+                if state.zoom.levels.contains(&current) {
+                    while state.zoom.current() != current {
+                        let delta = if state.zoom.current() < current {
+                            1
+                        } else {
+                            -1
+                        };
+                        state.zoom.step(delta);
+                    }
+                }
+                state.visible_tiles.clear();
+                true
+            } else {
+                false
+            };
+            if state.fix != fix || changed {
                 state.fix = fix;
                 state.refresh(&ui);
             }
@@ -124,12 +153,15 @@ fn start(ui: &AppWindow, source: impl MapImport, gps: impl Gps + 'static) -> sli
         PathBuf::new()
     });
     ui.set_demo(!root.as_os_str().is_empty() && root.join("DEMO.txt").is_file());
-    let levels = if root.as_os_str().is_empty() {
-        vec![]
-    } else {
-        maps::levels(&root)
-    };
-    connect(ui, OfflineMap::new(root), Zoom::new(levels), gps)
+    let map = OfflineMap::with_store(root, storage_dir());
+    let levels = map.levels();
+    connect(ui, map, Zoom::new(levels), gps)
+}
+
+fn storage_dir() -> PathBuf {
+    env::var_os("MOVENDO_STORAGE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "maps/device".into())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -139,7 +171,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gps = MockGps(env::var_os("MOVENDO_GPS_FILE").map(PathBuf::from));
     let _timer = start(&ui, source, gps);
     #[cfg(target_os = "linux")]
-    bluetooth::start(ui.as_weak());
+    bluetooth::start(ui.as_weak(), storage_dir());
     ui.run()?;
     Ok(())
 }
@@ -159,6 +191,16 @@ mod tests {
         }
     }
 
+    fn capture(window: &MinimalSoftwareWindow, path: impl AsRef<std::path::Path>) {
+        window.request_redraw();
+        let mut pixels = vec![slint::Rgb8Pixel::default(); 320 * 480];
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 320);
+        }));
+        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        std::fs::write(path, bytes).unwrap();
+    }
+
     #[test]
     fn offline_ride() {
         let window = MinimalSoftwareWindow::new(Default::default());
@@ -175,12 +217,7 @@ mod tests {
         assert!(!ui.get_companion_connected());
         ui.set_companion_connected(true);
         if let Some(path) = env::var_os("MOVENDO_PREVIEW") {
-            let mut pixels = vec![slint::Rgb8Pixel::default(); 320 * 480];
-            assert!(window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, 320);
-            }));
-            let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-            std::fs::write(path, bytes).unwrap();
+            capture(&window, path);
         }
 
         let press = |key: &str| {
@@ -204,7 +241,7 @@ mod tests {
         assert_eq!(ui.get_tiles().row_count(), 4);
 
         let mut ride = Ride {
-            map: OfflineMap::new("maps/demo".into()),
+            map: OfflineMap::with_store("maps/demo".into(), "maps/demo".into()),
             zoom: Zoom::new(vec![15]),
             fix: None,
             visible_tiles: Vec::new(),
@@ -214,13 +251,34 @@ mod tests {
         ride.fix = Fix::parse("0 0 0");
         ride.refresh(&ui);
         assert_eq!(ride.visible_tiles.len(), 4);
+        // Check the rendered arrow tip, not just a heading property: software
+        // rendering previously accepted rotation bindings without rotating.
+        for (heading, dx, dy) in [(0, 0., -1.), (90, 1., 0.), (180, 0., 1.), (270, -1., 0.)] {
+            ride.fix = Fix::parse(&format!("0 0 {heading}"));
+            ride.refresh(&ui);
+            let image = ui.get_nav_arrow().to_rgba8().unwrap();
+            assert_eq!((image.width(), image.height()), (32, 31));
+            let (mut front, mut back) = (0_f32, 0_f32);
+            for (i, pixel) in image.as_slice().iter().enumerate() {
+                let (x, y) = ((i % 32) as f32 + 0.5 - 16., (i / 32) as f32 + 0.5 - 15.5);
+                if [pixel.r, pixel.g, pixel.b, pixel.a] == [31, 46, 68, 255]
+                    && (x * dy - y * dx).abs() <= 1.5
+                {
+                    front = front.max(x * dx + y * dy);
+                    back = back.max(-x * dx - y * dy);
+                }
+            }
+            assert!(
+                front > back,
+                "tip must point along heading {heading}: {front} vs {back}"
+            );
+        }
         ride.fix = Fix::parse("0 0.005 90");
         ride.refresh(&ui);
         assert_eq!(ui.get_warning(), "Partial map coverage");
         assert_eq!(ride.visible_tiles.len(), 4);
         ride.fix = Fix::parse("52 5 90");
         ride.refresh(&ui);
-        assert_eq!(ui.get_heading(), 90.);
         assert!(ride.visible_tiles.is_empty());
         assert_eq!(ui.get_warning(), "No map coverage here");
         ride.zoom = Zoom::new(vec![]);
@@ -253,5 +311,90 @@ mod tests {
         std::fs::copy("maps/demo/DEMO.txt", root.join("DEMO.txt")).unwrap();
         let _poll = start(&ui, source(), MockGps(None));
         assert!(ui.get_demo());
+    }
+
+    #[test]
+    fn vector_maps_activate_live_and_render_both_regions_after_restart() {
+        use movendo_firmware::{package, receiver::Receiver};
+        use serde_json::json;
+        let window = MinimalSoftwareWindow::new(Default::default());
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let ui = AppWindow::new().unwrap();
+        ui.show().unwrap();
+        window.set_size(slint::PhysicalSize::new(320, 480));
+        let sd = tempfile::tempdir().unwrap();
+        let mut map = OfflineMap::with_store(sd.path().into(), sd.path().into());
+        assert!(map.levels().is_empty());
+        let mut receiver = Receiver::open(sd.path()).unwrap();
+        for region in ["west", "east"] {
+            let path = PathBuf::from(format!(
+                "maps/utrecht-test/nl-utrecht-{region}-fixture-1.mvmap"
+            ));
+            let bytes = std::fs::read(&path).unwrap();
+            let command = json!({"op":"begin","region_id":format!("nl-utrecht-{region}"),"version":"fixture-1","size":bytes.len(),"sha256":package::hash(&bytes)});
+            receiver.control("phone", true, format!("{command}\n").as_bytes());
+            for (i, part) in bytes.chunks(128).enumerate() {
+                let mut frame = ((i * 128) as u32).to_le_bytes().to_vec();
+                frame.extend(part);
+                receiver.data("phone", true, &frame);
+            }
+            receiver.control("phone", true, b"{\"op\":\"commit\"}\n");
+            assert_eq!(receiver.status()["state"], "installed");
+            assert_eq!(map.reload(), Some(vec![14, 15, 16]));
+        }
+        drop(receiver);
+        drop(map);
+        let map = OfflineMap::with_store(sd.path().into(), sd.path().into());
+        let mut ride = Ride {
+            zoom: Zoom::new(map.levels()),
+            map,
+            fix: None,
+            visible_tiles: Vec::new(),
+        };
+        for (region, lon) in [("west", 5.120), ("boundary", 5.125), ("east", 5.135)] {
+            ride.fix = Some(Fix {
+                lat: 52.090,
+                lon,
+                heading: 90.,
+            });
+            ride.refresh(&ui);
+            assert!(
+                ui.get_warning().is_empty(),
+                "{region}: {}",
+                ui.get_warning()
+            );
+            assert!(!ui.get_companion_connected());
+            assert!(ride.visible_tiles.len() <= 9);
+            let colored = ride.visible_tiles.iter().any(|(_, image)| {
+                image
+                    .to_rgba8()
+                    .unwrap()
+                    .as_bytes()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[..3] == [33, 137, 91])
+            });
+            assert!(colored, "signed cycling route must render in {region}");
+            if let Some(dir) = env::var_os("MOVENDO_VECTOR_PREVIEW") {
+                capture(&window, PathBuf::from(dir).join(format!("{region}.rgb")));
+            }
+        }
+        ui.set_pairing_code("042731".into());
+        ui.set_pairing_peer("12:34:56:78:9A:BC".into());
+        if let Some(dir) = env::var_os("MOVENDO_VECTOR_PREVIEW") {
+            capture(&window, PathBuf::from(dir).join("pairing.rgb"));
+        }
+        let answer = Rc::new(RefCell::new(None));
+        let received = answer.clone();
+        ui.on_confirm_pairing(move |yes| {
+            *received.borrow_mut() = Some(yes);
+        });
+        for (key, expected) in [("n", false), ("y", true)] {
+            use slint::platform::WindowEvent;
+            window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            assert_eq!(*answer.borrow(), Some(expected));
+        }
     }
 }

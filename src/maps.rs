@@ -1,18 +1,50 @@
 use crate::navigation::{Fix, Key};
+use crate::package::{self, Feature, Package};
 use slint::Image;
 use slint_mapping::{TileKey, TileSource, projection::lonlat_to_tile, sources::FileTileSource};
 use std::path::{Path, PathBuf};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform};
 
 pub trait MapBackend {
     fn project(&self, fix: Fix, zoom: u8) -> (f64, f64);
     fn tile(&self, key: Key) -> Option<Image>;
+    fn demo(&self, fix: Fix, zoom: u8) -> bool;
+    fn reload(&mut self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
-pub struct OfflineMap(FileTileSource);
+pub struct OfflineMap {
+    png: FileTileSource,
+    root: PathBuf,
+    store: PathBuf,
+    packages: Vec<Package>,
+    stamp: Vec<(PathBuf, u64, Option<std::time::SystemTime>)>,
+}
 
 impl OfflineMap {
-    pub fn new(root: PathBuf) -> Self {
-        Self(FileTileSource::new(root))
+    pub fn with_store(root: PathBuf, store: PathBuf) -> Self {
+        let mut map = Self {
+            png: FileTileSource::new(root.clone()),
+            root,
+            store,
+            packages: Vec::new(),
+            stamp: Vec::new(),
+        };
+        map.reload();
+        map
+    }
+
+    pub fn levels(&self) -> Vec<u8> {
+        let mut levels = levels(&self.root);
+        levels.extend(
+            self.packages
+                .iter()
+                .flat_map(|p| p.manifest.tiles.iter().map(|t| t.z)),
+        );
+        levels.sort_unstable();
+        levels.dedup();
+        levels
     }
 }
 
@@ -21,8 +53,34 @@ impl MapBackend for OfflineMap {
         lonlat_to_tile(fix.lon, fix.lat, zoom.into())
     }
 
+    fn demo(&self, fix: Fix, zoom: u8) -> bool {
+        let (x, y) = self.project(fix, zoom);
+        self.root.join("DEMO.txt").is_file()
+            && !self.packages.iter().any(|p| {
+                p.manifest
+                    .tiles
+                    .iter()
+                    .any(|t| t.z == zoom && t.x == x.floor() as u32 && t.y == y.floor() as u32)
+            })
+    }
+
     fn tile(&self, key: Key) -> Option<Image> {
-        self.0
+        let mut features = Vec::new();
+        let mut found = false;
+        for p in &self.packages {
+            match p.tile(key.z, key.x, key.y) {
+                Ok(Some(tile)) => {
+                    found = true;
+                    features.extend(tile.features);
+                }
+                Ok(None) => (),
+                Err(e) => eprintln!("Map tile rejected: {e}"),
+            }
+        }
+        if found {
+            return Some(render(&mut features));
+        }
+        self.png
             .tile(TileKey {
                 x: key.x,
                 y: key.y,
@@ -30,9 +88,29 @@ impl MapBackend for OfflineMap {
             })
             .filter(|image| image.size().width == 256 && image.size().height == 256)
     }
+
+    fn reload(&mut self) -> Option<Vec<u8>> {
+        let mut stamp: Vec<_> = entries(&self.store.join("installed"))
+            .filter_map(|e| {
+                let path = e.path();
+                if path.extension()? != "mvmap" {
+                    return None;
+                }
+                let m = e.metadata().ok()?;
+                Some((path, m.len(), m.modified().ok()))
+            })
+            .collect();
+        stamp.sort_by(|a, b| a.0.cmp(&b.0));
+        if stamp == self.stamp {
+            return None;
+        }
+        self.packages = package::installed(&self.store);
+        self.stamp = stamp;
+        Some(self.levels())
+    }
 }
 
-// A future receiver can stage packets on SD and return the completed directory.
+// Local PNG directories remain supported beside activated vector packages.
 pub trait MapImport {
     fn prepare(self) -> std::io::Result<PathBuf>;
 }
@@ -72,4 +150,159 @@ fn has_tile(root: &Path, zoom: u8) -> bool {
 
 pub fn levels(root: &Path) -> Vec<u8> {
     (0..=22).filter(|z| has_tile(root, *z)).collect()
+}
+
+fn render(features: &mut [Feature]) -> Image {
+    let mut pixmap = Pixmap::new(256, 256).unwrap();
+    // Movendo Navigation day palette; raster demos keep their original colors.
+    pixmap.fill(Color::from_rgba8(0x9c, 0x78, 0x52, 255));
+    let rank = |kind: &str| match kind {
+        "park" => 0,
+        "water" => 1,
+        "waterline" => 2,
+        "road" => 3,
+        "cycleway" => 4,
+        "route" => 5,
+        "unpaved" => 6,
+        _ => 7,
+    };
+    features.sort_by_key(|f| rank(&f.kind));
+    let mut markers: Vec<(f32, f32)> = Vec::new();
+    for f in features {
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Default::default()
+        };
+        let (rgb, width) = match f.kind.as_str() {
+            "park" => ([0x52, 0x9c, 0x98], 0.),
+            "water" => ([0x52, 0x71, 0x9c], 0.),
+            "waterline" => ([0x52, 0x71, 0x9c], 5.),
+            "road" => ([255, 255, 255], 5.),
+            "cycleway" => ([217, 87, 75], 3.),
+            "route" => ([33, 137, 91], 2.),
+            "unpaved" => ([157, 111, 64], 2.),
+            _ => ([24, 106, 72], 1.),
+        };
+        paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
+        let [x, y] = f.points[0];
+        if f.kind == "junction" || f.kind == "repair" {
+            if markers
+                .iter()
+                .any(|(mx, my)| (x - mx).powi(2) + (y - my).powi(2) < 24. * 24.)
+            {
+                continue;
+            }
+            markers.push((x, y));
+            let radius = if f.kind == "junction" { 10. } else { 7. };
+            let Some(circle) = PathBuilder::from_circle(x, y, radius) else {
+                continue;
+            };
+            pixmap.fill_path(
+                &circle,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+            paint.set_color_rgba8(255, 255, 255, 255);
+            if f.kind == "junction" {
+                draw_digits(&mut pixmap, &f.label, x, y, &paint);
+            } else {
+                for (dx, dy, w, h) in [(-4., -1., 8., 2.), (-1., -4., 2., 8.)] {
+                    if let Some(r) = tiny_skia::Rect::from_xywh(x + dx, y + dy, w, h) {
+                        pixmap.fill_rect(r, &paint, Transform::identity(), None);
+                    }
+                }
+            }
+            continue;
+        }
+        let mut path = PathBuilder::new();
+        path.move_to(x, y);
+        for [x, y] in &f.points[1..] {
+            path.line_to(*x, *y);
+        }
+        if width == 0. {
+            path.close();
+        }
+        let Some(path) = path.finish() else {
+            continue;
+        };
+        if width == 0. {
+            pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::EvenOdd,
+                Transform::identity(),
+                None,
+            );
+        } else {
+            let stroke = Stroke {
+                width,
+                dash: if f.kind == "unpaved" {
+                    StrokeDash::new(vec![3., 4.], 0.)
+                } else {
+                    None
+                },
+                ..Default::default()
+            };
+            // Keep cycling and surface markings legible on saturated land,
+            // greenspace and water without changing their semantic colors.
+            if matches!(f.kind.as_str(), "cycleway" | "route" | "unpaved") {
+                let mut casing = paint.clone();
+                casing.set_color_rgba8(255, 255, 255, 255);
+                pixmap.stroke_path(
+                    &path,
+                    &casing,
+                    &Stroke {
+                        width: width + 2.,
+                        ..stroke.clone()
+                    },
+                    Transform::identity(),
+                    None,
+                );
+            }
+            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+    Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+        pixmap.data(),
+        256,
+        256,
+    ))
+}
+
+fn draw_digits(pixmap: &mut Pixmap, label: &str, x: f32, y: f32, paint: &Paint) {
+    // Compact, legible numbered cycling junctions without a font allocation per tile.
+    const DIGITS: [&str; 10] = [
+        "111101101101111",
+        "010110010010111",
+        "111001111100111",
+        "111001111001111",
+        "101101111001001",
+        "111100111001111",
+        "111100111101111",
+        "111001001001001",
+        "111101111101111",
+        "111101111001111",
+    ];
+    let label: Vec<_> = label
+        .chars()
+        .filter_map(|c| c.to_digit(10))
+        .take(3)
+        .collect();
+    let start = x - (label.len() as f32 * 8. - 2.) / 2.;
+    for (i, d) in label.iter().enumerate() {
+        for (pixel, b) in DIGITS[*d as usize].bytes().enumerate() {
+            if b == b'1'
+                && let Some(r) = tiny_skia::Rect::from_xywh(
+                    start + i as f32 * 8. + (pixel % 3) as f32 * 2.,
+                    y - 5. + (pixel / 3) as f32 * 2.,
+                    2.,
+                    2.,
+                )
+            {
+                pixmap.fill_rect(r, paint, Transform::identity(), None);
+            }
+        }
+    }
 }

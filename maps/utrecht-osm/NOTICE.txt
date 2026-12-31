@@ -1,0 +1,5 @@
+© OpenStreetMap contributors
+https://www.openstreetmap.org/copyright
+ODbL-1.0
+Source: https://download.geofabrik.de/europe/netherlands/utrecht-latest.osm.pbf
+Distribute the corresponding derived database under ODbL.

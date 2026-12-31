@@ -1,7 +1,7 @@
 # Agent Instructions
 
 This project uses [Slint](https://slint.dev) for its user interface.
-The Energia 1 desktop prototype uses Rust, a Slint map view and offline XYZ tiles. See README.md for controls and test data.
+The Energia 1 desktop prototype uses Rust, a Slint map view, offline vector packages and the original PNG XYZ demo. See README.md for controls, package generation and test data; docs/offline-maps-v1.md owns the shared Connect wire contract.
 This file may be older than the code.
 Where they disagree, trust the code, and update this file.
 

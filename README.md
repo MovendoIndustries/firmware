@@ -1,8 +1,14 @@
 # Movendo Energia 1
 
-A 320 × 480 desktop prototype of the cycling computer's north-up map. The blue NavArrow tracks the simulated rider. Its size stays constant while the map zooms.
+A 320 × 480 desktop prototype of the cycling computer's north-up map. The navy Movendo NavArrow tracks the simulated rider. Its size stays constant while the map zooms. The map has no zoom-level badge; the metric scale remains visible.
 
-![Connected demo map with Bluetooth icon, north indicator, centered NavArrow and metric scale](docs/map.png)
+![Demo map with north indicator, centered navy NavArrow and metric scale](docs/map.png)
+
+It also draws offline cycling vectors built from OpenStreetMap. The real Utrecht-centre pilot is separate from the fictional PNG demo and the small synthetic transfer fixtures. Vectors use the supplied Movendo Navigation day colors: land `#9c7852`, water `#52719c`, and greenspace `#529c98`. Light outlines keep cycling routes and unpaved markings readable. The PNG demo retains its original map colors.
+
+The supplied arrow SVG is used unchanged, with its existing heading correction and fixed 48 × 46.5 display size. The style's DM Sans place-label settings have no corresponding layers in this renderer, which only labels numbered cycling junctions; no place-name layers or Mapbox dependency are added.
+
+![Offline Utrecht OSM cycling map](docs/utrecht.png)
 
 ## Run
 
@@ -19,9 +25,15 @@ The included **fictional** map is for testing only. It spans zoom levels 14–16
 
 On Linux install BlueZ, pkg-config and the libdbus development headers. Power on a Bluetooth adapter that supports LE peripheral mode before launching the firmware. Look for `Movendo Energia 1 advertising` in the terminal. If registration fails, the map remains usable. Check the adapter and restart the firmware.
 
-Open Movendo Connect on a separate phone. A blue Bluetooth icon appears beside the compass once a companion has sent a valid greeting. It clears when the last connected companion disconnects. The screenshot above simulates this state.
+Open Movendo Connect on a separate phone. A blue Bluetooth icon appears beside the compass once a companion has sent a valid greeting. It clears when the last connected companion disconnects. The icon acknowledges only the greeting.
 
-The advertised GATT service is `84a4c380-0a88-47ad-85a5-da02ce0b1c01`. Its write characteristic `84a4c380-0a88-47ad-85a5-da02ce0b1c02` accepts ASCII `MOVENDO/1` at offset zero. The successful write response acknowledges the greeting. This demo accepts nearby clients without pairing and exposes no map or ride data.
+The advertised GATT service is `84a4c380-0a88-47ad-85a5-da02ce0b1c01`. Its write characteristic `84a4c380-0a88-47ad-85a5-da02ce0b1c02` still accepts ASCII `MOVENDO/1` at offset zero without pairing. The successful write response acknowledges only the greeting.
+
+Map control, data and status use separate characteristics ending in `1c03`, `1c04` and `1c05`. BlueZ requires authenticated encryption and Secure Connections. Compare the six-digit code with the phone and choose **Confirm** on Energia (Y on the desktop), or **Reject** (N/Escape). The prompt times out after 60 seconds. Only a locally confirmed, paired peer can access maps; a system pairing created outside Energia must be removed and paired again. If pairing-agent registration or SD storage fails, the public greeting and offline map remain available while map writes stay disabled.
+
+![Local numeric pairing confirmation](docs/pairing.png)
+
+The [shared v1 contract](docs/offline-maps-v1.md) defines catalog fields, MTU-safe framing, status, errors and resume. `MOVENDO_STORAGE_DIR` selects the persistent SD directory (default `maps/device`, ignored by Git). Keep the device identity, confirmation records, staged bytes and installed packages together. Do not copy that directory between physical devices. BlueZ keeps bond keys in its own system store.
 
 ## Simulate a ride
 
@@ -42,21 +54,61 @@ Copy a trusted Web Mercator XYZ tile directory to the card. Use 256 × 256 PNGs 
 MOVENDO_MAP_DIR=/media/sd/energia cargo run
 ```
 
-With a real map, set `MOVENDO_GPS_FILE` to a fix inside its coverage too. Restart after replacing a package. Missing coverage leaves the uncovered area gray and displays a warning.
+With a real map, set `MOVENDO_GPS_FILE` to a fix inside its coverage too. PNG directory changes require restarting. Missing coverage leaves the uncovered area gray and displays a warning.
+
+Vector transfers stage on the same SD filesystem, sync acknowledged bytes, verify the complete package and all compressed tiles, then atomically replace only that region's installed file. A bad package, cancellation or low storage leaves installed maps intact. The renderer discovers activation within a second, even with a stationary GPS fix. It merges tiles across installed regions and reopens them without a phone after restarting.
+
+For a trusted, local preview of the included real OSM pilot, first validate it, then copy it into a disposable SD directory:
+
+```sh
+cargo run --bin map-receiver -- --verify maps/utrecht-osm/nl-utrecht-centre-2026-12-31.mvmap
+mkdir -p .amp/in/orb-backup/preview-sd/installed
+cp maps/utrecht-osm/*.mvmap .amp/in/orb-backup/preview-sd/installed/
+printf '52.09 5.12 90\n' > .amp/in/orb-backup/preview-gps
+MOVENDO_STORAGE_DIR=.amp/in/orb-backup/preview-sd MOVENDO_GPS_FILE=.amp/in/orb-backup/preview-gps cargo run
+```
+
+Manual copying is a development workflow for trusted packages, not an unvalidated import API. Connect uses the receiver instead.
+
+## Build cycling packages offline
+
+Install Python 3 and `osmium-tool`. The builder accepts OSM XML or a Geofabrik PBF, filters cycling-relevant objects, indexes zlib-compressed tiles, writes the flat hierarchical catalog, and includes a corresponding ODbL database download. No tile service or phone-side generation is involved.
+
+The checked-in Utrecht pilot uses [Geofabrik's Utrecht extract](https://download.geofabrik.de/europe/netherlands/utrecht.html), replication timestamp 2026-12-30T21:21:26Z. Its filtered source is included, so this command reproduces the package without network access:
+
+```sh
+mkdir -p .amp/in/orb-backup
+osmium cat maps/utrecht-osm/nl-utrecht-centre-2026-12-31.source.osm.pbf -o .amp/in/orb-backup/rebuild-source.osm --overwrite
+python3 tools/build_maps.py .amp/in/orb-backup/rebuild-source.osm .amp/in/orb-backup/rebuild \
+  --region-id nl-utrecht-centre --name 'Utrecht centre' --version 2026-12-31 \
+  --bounds 5.105,52.08,5.145,52.1 \
+  --source-url https://download.geofabrik.de/europe/netherlands/utrecht-latest.osm.pbf
+```
+
+Use the original Geofabrik PBF directly to build another area, and repeat with different region IDs/bounds into the same output directory to extend its catalog. Convert a bundled, already-filtered PBF to XML as above to reproduce it exactly without extracting it a second time. `--zooms` defaults to `14,15,16`. Keep a version's input extract immutable. Packages are deterministic for the same source, parameters and builder; tests compare the exact shared fixture bytes. The renderer prioritizes cycleways (red), signed bicycle routes (green), numbered junctions, water, parks, repair points and mapped unpaved surfaces (brown dashes). This is map display only. It does not calculate routes, interpret access restrictions for navigation, assemble multipolygon holes or draw a complete cartographic basemap.
+
+Include **© OpenStreetMap contributors**, https://www.openstreetmap.org/copyright and **ODbL-1.0** with distributions. Publish the corresponding `database_url` file alongside every map package under ODbL. Production HTTPS hosting and refresh policy are not configured. `maps/utrecht-test` is synthetic geometry for transfer/cross-region tests, not real road data.
 
 ## Firmware boundaries
 
-- `MapImport` provides a ready directory. The prototype opens locally copied maps. A future Bluetooth receiver can stage and validate a package before returning its directory.
-- `MapBackend` isolates the slint-mapping projection and file tile reader. The viewport requests at most nine tiles per refresh. Slint may retain additional decoded images. File reads are synchronous.
+- `MapImport` provides the optional PNG directory. `Receiver` stages one peer/package-bound transfer and activates a validated vector package.
+- `MapBackend` isolates projection, PNG reading and vector rasterization. The viewport retains at most nine 256 × 256 RGBA images (2.25 MiB), evicts offscreen images and invalidates them when installed files change. Slint and the in-memory package indexes add memory beyond that bound. Tile parsing/decompression has explicit v1 limits. File reads and validation are synchronous.
 - `Gps` supplies fixes. Device buttons can invoke the same callbacks as the keyboard.
 
-The desktop build uses the Rust standard library and a window backend. MCU memory use, SD latency and power consumption still need hardware tests. Bluetooth map transfer, physical drivers and companion-app rerouting are outside this prototype.
+The desktop build uses the Rust standard library and BlueZ, not MCU Bluetooth/SD drivers. Physical Android/iPhone numeric comparison, Secure Connections enforcement, long reads, MTU negotiation, throughput, radio interruption, power-loss durability, MCU memory, SD latency and power consumption still need hardware tests. See [verification and measurements](docs/offline-maps-verification.md); desktop results cannot establish Energia hardware performance.
 
 ## Verify
 
-Run `cargo test` for the navigation and headless UI tests. To regenerate the preview with ImageMagick installed, run
+Run `cargo test` for navigation, exact builder fixtures, durable receiver/error cases, live activation, offline restart, cross-region rendering and pairing-key callbacks. `cargo clippy --all-targets -- -D warnings` and `slint-viewer --check .` check Rust and UI diagnostics. `.agents/setup` installs the orb's build prerequisites.
+
+`cargo run --bin map-receiver -- SD_DIRECTORY` is an explicit host transport simulation: each stdin JSON line supplies `peer`, simulated `authorized`, and `control` (a fragment string), `data` (framed byte array) or `disconnect:true`; stdout returns the actual receiver status. This lets Connect test its real frames against the same implementation. The injected authorization flag is never exposed over Bluetooth.
+
+Measure vector redraws with `cargo run --release --bin map-benchmark -- SD_DIRECTORY 52.09 5.12 15`. It reports 100 full-viewport decoding/rasterization samples, excluding cache hits, GUI, Bluetooth and physical storage effects. Use `/usr/bin/time -v` to measure that process's peak RSS separately.
+
+To regenerate the PNG demo and synthetic headless previews with ImageMagick installed, run
 
 ```sh
-MOVENDO_PREVIEW=/tmp/energia.rgb cargo test offline_ride
-magick -size 320x480 -depth 8 rgb:/tmp/energia.rgb docs/map.png
+mkdir -p .amp/in/orb-backup/previews
+MOVENDO_PREVIEW=.amp/in/orb-backup/energia.rgb MOVENDO_VECTOR_PREVIEW=.amp/in/orb-backup/previews cargo test
+magick -size 320x480 -depth 8 rgb:.amp/in/orb-backup/energia.rgb docs/map.png
 ```

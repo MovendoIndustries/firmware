@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+packages=(pkg-config libdbus-1-dev libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 osmium-tool)
+missing=()
+for package in "${packages[@]}"; do
+    dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed' || missing+=("$package")
+done
+if ((${#missing[@]})); then
+    sudo apt-get update -qq
+    sudo apt-get install -y -qq "${missing[@]}"
+fi
+if [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
+    mkdir -p .amp/in/orb-backup
+    curl --compressed --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs -o .amp/in/orb-backup/rustup-init.sh
+    sh .amp/in/orb-backup/rustup-init.sh -y --profile minimal
+fi
+export PATH="$HOME/.cargo/bin:$PATH"
+rustup component add rustfmt clippy
+cargo fetch --locked

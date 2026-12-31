@@ -12,3 +12,6 @@
 
 # Local repository metadata when .git is unavailable
 /.firmware-git/
+
+# Local SD receiver identity, bonds and unfinished/installed transfers
+/maps/device/
