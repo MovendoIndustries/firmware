@@ -28,8 +28,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    let mut receiver = Receiver::open(Path::new(&root))?;
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(Receiver::open(Path::new(&root))?));
+    movendo_firmware::wifi::configure(&shared, false);
     for line in io::stdin().lock().lines() {
+        let mut receiver = shared.lock().unwrap();
         let v: Value = serde_json::from_str(&line?)?;
         let peer = v["peer"].as_str().ok_or("missing peer")?;
         let authorized = v["authorized"].as_bool().unwrap_or(false);
@@ -46,11 +48,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .ok_or("invalid byte")
                 })
                 .collect::<Result<_, _>>()?;
-            receiver.data(peer, authorized, &data);
-        } else {
-            return Err("expected control, data, or disconnect".into());
+            if v["window"] == true {
+                receiver.window_data(peer, authorized, &data);
+            } else {
+                receiver.data(peer, authorized, &data);
+            }
+        } else if v["status"] != true {
+            return Err("expected control, data, status or disconnect".into());
         }
-        println!("{}", receiver.status());
+        if v["defer"] == true && v["window"] == true {
+            println!("null");
+        } else {
+            println!("{}", receiver.status());
+        }
         io::stdout().flush()?;
     }
     Ok(())

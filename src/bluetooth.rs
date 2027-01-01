@@ -27,6 +27,8 @@ const CONTROL: Uuid = Uuid::from_u128(0x84a4c380_0a88_47ad_85a5_da02ce0b1c03);
 const DATA: Uuid = Uuid::from_u128(0x84a4c380_0a88_47ad_85a5_da02ce0b1c04);
 const STATUS: Uuid = Uuid::from_u128(0x84a4c380_0a88_47ad_85a5_da02ce0b1c05);
 
+const WINDOW_DATA: Uuid = Uuid::from_u128(0x84a4c380_0a88_47ad_85a5_da02ce0b1c06);
+
 type Pending = Arc<Mutex<Option<(u64, oneshot::Sender<bool>)>>>;
 
 struct PairPrompt {
@@ -144,6 +146,28 @@ async fn paired(
     device.is_paired().await.unwrap_or(false)
 }
 
+fn validate_map_write(
+    op: bluer::gatt::WriteOp,
+    offset: u16,
+    prepare: bool,
+    mtu: u16,
+    len: usize,
+) -> Result<(), ReqError> {
+    if offset != 0 {
+        return Err(ReqError::InvalidOffset);
+    }
+    // BlueZ 5.88 omits "type" from server WriteValue options. bluer 0.17
+    // defaults that to Command even for requests. The characteristic
+    // selects the mode. Reject identifiable reliable/prepare writes here.
+    if op == bluer::gatt::WriteOp::Reliable
+        || prepare
+        || len > usize::from(mtu.saturating_sub(3).min(512))
+    {
+        return Err(ReqError::NotSupported);
+    }
+    Ok(())
+}
+
 fn map_characteristics(
     session: Session,
     receiver: Arc<Mutex<Receiver>>,
@@ -151,7 +175,11 @@ fn map_characteristics(
     root: PathBuf,
 ) -> Vec<Characteristic> {
     let mut chars = Vec::new();
-    for uuid in [CONTROL, DATA] {
+    // Keep a status read behind preceding commands even when BlueZ pairing
+    // queries complete asynchronously. This also serializes offset checks.
+    let ordered = Arc::new(tokio::sync::Mutex::new(()));
+    for uuid in [CONTROL, DATA, WINDOW_DATA] {
+        let ordered = ordered.clone();
         let session = session.clone();
         let receiver = receiver.clone();
         let peers = peers.clone();
@@ -159,25 +187,26 @@ fn map_characteristics(
         chars.push(Characteristic {
             uuid,
             write: Some(CharacteristicWrite {
-                write: true,
+                write: uuid != WINDOW_DATA,
+                write_without_response: uuid == WINDOW_DATA,
                 encrypt_write: true,
                 encrypt_authenticated_write: true,
                 secure_write: true,
                 method: CharacteristicWriteMethod::Fun(Box::new(move |bytes, request| {
+                    let ordered = ordered.clone();
                     let session = session.clone();
                     let receiver = receiver.clone();
                     let peers = peers.clone();
                     let root = root.clone();
                     async move {
-                        if request.offset != 0 {
-                            return Err(ReqError::InvalidOffset);
-                        }
-                        if request.op_type != bluer::gatt::WriteOp::Request
-                            || request.prepare_authorize
-                            || bytes.len() > usize::from(request.mtu.saturating_sub(3))
-                        {
-                            return Err(ReqError::NotSupported);
-                        }
+                        validate_map_write(
+                            request.op_type,
+                            request.offset,
+                            request.prepare_authorize,
+                            request.mtu,
+                            bytes.len(),
+                        )?;
+                        let _guard = ordered.lock().await;
                         if !paired(
                             &session,
                             &request.adapter_name,
@@ -195,8 +224,10 @@ fn map_characteristics(
                         let peer = request.device_address.to_string();
                         if uuid == CONTROL {
                             r.control(&peer, true, &bytes);
-                        } else {
-                            r.data(&peer, true, &bytes);
+                        } else if uuid == WINDOW_DATA {
+                            r.window_data(&peer, true, &bytes);
+                        } else if !r.data(&peer, true, &bytes) {
+                            return Err(ReqError::Failed);
                         }
                         Ok(())
                     }
@@ -209,60 +240,70 @@ fn map_characteristics(
     }
     // Snapshot at offset zero keeps an ATT long read internally consistent.
     let snapshots = Arc::new(Mutex::new(HashMap::<Address, Vec<u8>>::new()));
-    chars.push(Characteristic {
-        uuid: STATUS,
-        read: Some(CharacteristicRead {
-            read: true,
-            encrypt_read: true,
-            encrypt_authenticated_read: true,
-            secure_read: true,
-            fun: Box::new(move |request| {
-                let session = session.clone();
-                let receiver = receiver.clone();
-                let snapshots = snapshots.clone();
-                let peers = peers.clone();
-                let root = root.clone();
-                async move {
-                    if !paired(
-                        &session,
-                        &request.adapter_name,
-                        request.device_address,
-                        &root,
-                    )
-                    .await
-                    {
-                        return Err(ReqError::NotAuthorized);
-                    }
-                    peers
-                        .try_send(request.device_address)
-                        .map_err(|_| ReqError::Failed)?;
-                    let mut snapshots = snapshots.lock().unwrap();
-                    if request.offset == 0 {
-                        if snapshots.len() >= 8 && !snapshots.contains_key(&request.device_address)
+    // Append the optional characteristic after the original handles.
+    chars.insert(
+        2,
+        Characteristic {
+            uuid: STATUS,
+            read: Some(CharacteristicRead {
+                read: true,
+                encrypt_read: true,
+                encrypt_authenticated_read: true,
+                secure_read: true,
+                fun: Box::new(move |request| {
+                    let session = session.clone();
+                    let receiver = receiver.clone();
+                    let ordered = ordered.clone();
+                    let snapshots = snapshots.clone();
+                    let peers = peers.clone();
+                    let root = root.clone();
+                    async move {
+                        let _guard = ordered.lock().await;
+                        if !paired(
+                            &session,
+                            &request.adapter_name,
+                            request.device_address,
+                            &root,
+                        )
+                        .await
                         {
-                            snapshots.clear();
+                            return Err(ReqError::NotAuthorized);
                         }
-                        let bytes = serde_json::to_vec(&receiver.lock().unwrap().status())
+                        peers
+                            .try_send(request.device_address)
                             .map_err(|_| ReqError::Failed)?;
-                        if bytes.len() > 512 {
-                            return Err(ReqError::Failed);
+                        let mut snapshots = snapshots.lock().unwrap();
+                        if request.offset == 0 {
+                            if snapshots.len() >= 8
+                                && !snapshots.contains_key(&request.device_address)
+                            {
+                                snapshots.clear();
+                            }
+                            let bytes = serde_json::to_vec(&receiver.lock().unwrap().status())
+                                .map_err(|_| ReqError::Failed)?;
+                            if bytes.len() > 512 {
+                                return Err(ReqError::Failed);
+                            }
+                            snapshots.insert(request.device_address, bytes);
                         }
-                        snapshots.insert(request.device_address, bytes);
+                        let bytes = snapshots
+                            .get(&request.device_address)
+                            .ok_or(ReqError::InvalidOffset)?;
+                        let tail = bytes
+                            .get(request.offset as usize..)
+                            .ok_or(ReqError::InvalidOffset)?;
+                        Ok(
+                            tail[..tail.len().min(usize::from(request.mtu.saturating_sub(1)))]
+                                .to_vec(),
+                        )
                     }
-                    let bytes = snapshots
-                        .get(&request.device_address)
-                        .ok_or(ReqError::InvalidOffset)?;
-                    let tail = bytes
-                        .get(request.offset as usize..)
-                        .ok_or(ReqError::InvalidOffset)?;
-                    Ok(tail[..tail.len().min(usize::from(request.mtu.saturating_sub(1)))].to_vec())
-                }
-                .boxed()
+                    .boxed()
+                }),
+                ..Default::default()
             }),
             ..Default::default()
-        }),
-        ..Default::default()
-    });
+        },
+    );
     chars
 }
 
@@ -315,7 +356,7 @@ async fn serve(
 ) -> bluer::Result<()> {
     let session = Session::new().await?;
     let adapter = session.default_adapter().await?;
-    let (tx, mut rx) = mpsc::channel(8);
+    let (tx, mut rx) = mpsc::channel(128);
     let agent_handle = match session
         .register_agent(agent(ui.clone(), pending, root.clone()))
         .await
@@ -333,6 +374,11 @@ async fn serve(
             None
         }
     };
+    if agent_handle.is_some()
+        && let Some(r) = &receiver
+    {
+        movendo_firmware::wifi::configure(r, true);
+    }
     let extra = if agent_handle.is_some() {
         receiver
             .as_ref()
@@ -408,6 +454,19 @@ pub fn start(ui: slint::Weak<crate::AppWindow>, root: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn map_write_accepts_bluez_missing_type_and_checks_framing() {
+        use bluer::gatt::WriteOp;
+        assert!(validate_map_write(WriteOp::default(), 0, false, 517, 16).is_ok());
+        assert!(validate_map_write(WriteOp::Request, 0, false, 517, 512).is_ok());
+        assert!(validate_map_write(WriteOp::Request, 0, false, 517, 513).is_err());
+        assert!(validate_map_write(WriteOp::Request, 0, false, 23, 20).is_ok());
+        assert!(validate_map_write(WriteOp::default(), 0, false, 23, 21).is_err());
+        assert!(validate_map_write(WriteOp::default(), 1, false, 23, 20).is_err());
+        assert!(validate_map_write(WriteOp::default(), 0, true, 23, 20).is_err());
+        assert!(validate_map_write(WriteOp::Reliable, 0, false, 23, 20).is_err());
+    }
+
     #[test]
     fn only_a_complete_v1_greeting_is_acknowledged() {
         assert!(validate(0, b"MOVENDO/1").is_ok());

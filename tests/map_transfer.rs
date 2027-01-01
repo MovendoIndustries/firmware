@@ -29,7 +29,7 @@ fn send(r: &mut Receiver, peer: &str, data: &[u8], offset: usize) {
     for (i, part) in data[offset..].chunks(16).enumerate() {
         let mut frame = ((offset + i * 16) as u32).to_le_bytes().to_vec();
         frame.extend(part);
-        r.data(peer, true, &frame);
+        assert!(r.data(peer, true, &frame));
         assert!(r.status()["error"].is_null(), "{}", r.status());
     }
 }
@@ -43,11 +43,14 @@ fn restart_resume_peer_binding_activation_and_two_regions() {
     let id = r.status()["device_id"].clone();
     r.control("phone-a", false, b"{\"op\":\"cancel\"}\n");
     assert_eq!(r.status()["error"], "unauthorized");
-    assert_eq!(begin(&mut r, "phone-a", "west", &west)["offset"], 0);
+    let started = begin(&mut r, "phone-a", "west", &west);
+    assert_eq!(started["offset"], 0);
+    assert_eq!(started["data_ack"], true);
+    assert_eq!(started["window"], 64);
     send(&mut r, "phone-a", &west[..128], 0);
     assert_eq!(begin(&mut r, "phone-b", "west", &west)["error"], "busy");
     assert_eq!(begin(&mut r, "phone-a", "east", &east)["error"], "busy");
-    r.data("phone-a", true, &[0, 0, 0, 0, 1]);
+    assert!(!r.data("phone-a", true, &[0, 0, 0, 0, 1]));
     assert_eq!(r.status()["error"], "offset");
     assert_eq!(
         command(&mut r, "phone-a", json!({"op":"commit"}))["error"],
@@ -203,4 +206,54 @@ fn builder_reproduces_the_shared_package_bytes_and_catalog_checksums() {
         assert_eq!(p["size"], bytes.len());
         assert_eq!(p["sha256"], package::hash(&bytes));
     }
+}
+
+#[test]
+fn window_preserves_first_failure_and_resumes_at_durable_offset() {
+    let sd = tempfile::tempdir().unwrap();
+    let mut r = Receiver::open(sd.path()).unwrap();
+    let west = fixture("west");
+    begin(&mut r, "a", "west", &west);
+    r.window_data("a", true, &[0, 0, 0, 0, west[0]]);
+    r.window_data("a", true, &[1, 0]);
+    r.window_data("a", true, &[2, 0, 0, 0, west[2]]);
+    assert_eq!(r.status()["error"], "invalid_command");
+    assert_eq!(r.status()["offset"], 1);
+    drop(r);
+    let mut r = Receiver::open(sd.path()).unwrap();
+    assert_eq!(begin(&mut r, "a", "west", &west)["offset"], 1);
+    assert!(r.data("a", true, &[1, 0, 0, 0, west[1]]));
+    assert_eq!(r.status()["offset"], 2);
+}
+
+#[test]
+fn sync_only_at_checkpoint_and_discard_unacknowledged_tail() {
+    let sd = tempfile::tempdir().unwrap();
+    let mut r = Receiver::open(sd.path()).unwrap();
+    let west = fixture("west");
+    let path = sd.path().join("staged.part");
+    begin(&mut r, "a", "west", &west);
+    let frame = |i: usize| {
+        let mut v = (i as u32).to_le_bytes().to_vec();
+        v.extend_from_slice(&west[i..i + 16]);
+        v
+    };
+    for i in 0..64 {
+        r.window_data("a", true, &frame(i * 16));
+    }
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+    assert_eq!(r.status()["offset"], 1024);
+    assert_eq!(std::fs::read(&path).unwrap(), west[..1024]);
+    r.window_data("a", true, &frame(1040));
+    assert_eq!(r.status()["error"], "offset");
+    r.window_data("a", true, &frame(1024));
+    assert_eq!(r.status()["offset"], 1040);
+    r.window_data("a", true, &frame(1040));
+    r.disconnect("a");
+    assert_eq!(r.status()["offset"], 1040);
+    r.window_data("a", true, &frame(1040));
+    drop(r);
+    let mut r = Receiver::open(sd.path()).unwrap();
+    assert_eq!(begin(&mut r, "a", "west", &west)["offset"], 1040);
+    assert_eq!(std::fs::read(&path).unwrap(), west[..1040]);
 }

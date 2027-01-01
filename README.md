@@ -29,7 +29,7 @@ Open Movendo Connect on a separate phone. A blue Bluetooth icon appears beside t
 
 The advertised GATT service is `84a4c380-0a88-47ad-85a5-da02ce0b1c01`. Its write characteristic `84a4c380-0a88-47ad-85a5-da02ce0b1c02` still accepts ASCII `MOVENDO/1` at offset zero without pairing. The successful write response acknowledges only the greeting.
 
-Map control, data and status use separate characteristics ending in `1c03`, `1c04` and `1c05`. BlueZ requires authenticated encryption and Secure Connections. Compare the six-digit code with the phone and choose **Confirm** on Energia (Y on the desktop), or **Reject** (N/Escape). The prompt times out after 60 seconds. Only a locally confirmed, paired peer can access maps; a system pairing created outside Energia must be removed and paired again. If pairing-agent registration or SD storage fails, the public greeting and offline map remain available while map writes stay disabled.
+Map control, data and status use separate characteristics ending in `1c03`, `1c04` and `1c05`. The optional `1c06` characteristic accepts up to 64 data frames per cumulative status check and syncs the batch before reporting the durable offset. Older Connect versions continue using `1c04`. BlueZ requires authenticated encryption and Secure Connections. Compare the six-digit code with the phone and choose **Confirm** on Energia (Y on the desktop), or **Reject** (N/Escape). The prompt times out after 60 seconds. Only a locally confirmed, paired peer can access maps; a system pairing created outside Energia must be removed and paired again. If pairing-agent registration or SD storage fails, the public greeting and offline map remain available while map writes stay disabled.
 
 ![Local numeric pairing confirmation](docs/pairing.png)
 
@@ -112,3 +112,23 @@ mkdir -p .amp/in/orb-backup/previews
 MOVENDO_PREVIEW=.amp/in/orb-backup/energia.rgb MOVENDO_VECTOR_PREVIEW=.amp/in/orb-backup/previews cargo test
 magick -size 320x480 -depth 8 rgb:.amp/in/orb-backup/energia.rgb docs/map.png
 ```
+
+## Wi-Fi preferred with Bluetooth fallback
+
+Run `cargo run` with Bluetooth enabled. On Linux, Energia looks for an active wireless interface with a private IPv4 address at each map installation. When both devices can reach each other, Connect uses Wi-Fi for map bytes. Keep Bluetooth connected for authorization, checkpoints and activation. The receiver opens TCP port 47281 on the selected address only after a paired phone requests an upload. If no suitable address exists Connect uses Bluetooth directly. If Wi-Fi fails partway through, Connect resumes over Bluetooth at the confirmed offset.
+
+Use `MOVENDO_WIFI_ADDR=off` for Bluetooth-only testing or specify a private LAN IPv4 address to override detection. Set `MOVENDO_WIFI_PORT` to change the port, using 0 for a dynamic port. The stdin simulator defaults to Wi-Fi off and supports an explicit address for isolated tests.
+
+Use a region that is not already installed. A verified installed package of the same identity is skipped. The [wire contract](docs/offline-maps-v1.md) describes the TLS exchange, adaptive windows and recovery.
+
+### Wi-Fi-only diagnostic run
+
+Use an empty map store or a new map identity to avoid the installed-map shortcut. Replace the example address with the computer’s private LAN IPv4 address.
+
+```sh
+MOVENDO_WIFI_ONLY=1 MOVENDO_WIFI_ADDR=192.168.1.25 MOVENDO_WIFI_PORT=47281 cargo run
+```
+
+This still needs a Bluetooth connection. Both Bluetooth map data paths reject payloads, even from an older client. Pairing, control, status and activation continue over Bluetooth. The receiver opens the configured TCP port only when the phone requests a transfer. The default firmware port is 47281. Omit MOVENDO_WIFI_ONLY and use a normal Connect build to restore automatic fallback.
+
+Firmware prints [maps] events to stderr for negotiation, listener creation, TCP acceptance, TLS and ticket verification, failures and traffic counts by transport. Elapsed time starts at begin, includes setup and ends at the logged event. The installed summary also includes package checks. The summary after a reconnect covers only bytes sent since resume.

@@ -1,4 +1,28 @@
-import { Button } from "std-widgets.slint";
+component PairingButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked();
+    height: 44px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: touch.pressed ? #162e36 : primary ? #1455bc : #e0e9ed;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+
+    Text {
+        text: root.text;
+        color: root.primary || touch.pressed ? #fff : #162e36;
+        font-size: 14px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
 
 export struct MapTile {
     left: int,
@@ -233,12 +257,13 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
 
-                        Button {
+                        PairingButton {
                             text: "Reject (N)";
                             clicked => { root.confirm-pairing(false); }
                         }
 
-                        Button {
+                        PairingButton {
+                            primary: true;
                             text: "Confirm (Y)";
                             clicked => { root.confirm-pairing(true); }
                         }

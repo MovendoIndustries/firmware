@@ -147,13 +147,18 @@ fn connect(
     timer
 }
 
-fn start(ui: &AppWindow, source: impl MapImport, gps: impl Gps + 'static) -> slint::Timer {
+fn start(
+    ui: &AppWindow,
+    source: impl MapImport,
+    gps: impl Gps + 'static,
+    store: PathBuf,
+) -> slint::Timer {
     let root = source.prepare().unwrap_or_else(|err| {
         eprintln!("Cannot open map directory: {err}");
         PathBuf::new()
     });
     ui.set_demo(!root.as_os_str().is_empty() && root.join("DEMO.txt").is_file());
-    let map = OfflineMap::with_store(root, storage_dir());
+    let map = OfflineMap::with_store(root, store);
     let levels = map.levels();
     connect(ui, map, Zoom::new(levels), gps)
 }
@@ -169,7 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = env::var_os("MOVENDO_MAP_DIR").map(PathBuf::from);
     let source = LocalDirectory(root.unwrap_or_else(|| PathBuf::from("maps/demo")));
     let gps = MockGps(env::var_os("MOVENDO_GPS_FILE").map(PathBuf::from));
-    let _timer = start(&ui, source, gps);
+    let _timer = start(&ui, source, gps, storage_dir());
     #[cfg(target_os = "linux")]
     bluetooth::start(ui.as_weak(), storage_dir());
     ui.run()?;
@@ -206,7 +211,13 @@ mod tests {
         let window = MinimalSoftwareWindow::new(Default::default());
         slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
         let ui = AppWindow::new().unwrap();
-        let _poll = start(&ui, LocalDirectory("maps/demo".into()), MockGps(None));
+        let sd = tempfile::tempdir().unwrap();
+        let _poll = start(
+            &ui,
+            LocalDirectory("maps/demo".into()),
+            MockGps(None),
+            sd.path().into(),
+        );
         assert!(ui.get_demo());
         ui.show().unwrap();
         window.set_size(slint::PhysicalSize::new(320, 480));
@@ -301,7 +312,7 @@ mod tests {
         }
         std::fs::create_dir(root.join("15")).unwrap();
         let source = || LocalDirectory(root.to_owned());
-        let poll = start(&ui, source(), MockGps(None));
+        let poll = start(&ui, source(), MockGps(None), root.into());
         assert!(!ui.get_demo());
         assert_eq!(ui.get_zoom(), 14);
         ui.invoke_zoom_in();
@@ -309,7 +320,7 @@ mod tests {
         drop(poll);
 
         std::fs::copy("maps/demo/DEMO.txt", root.join("DEMO.txt")).unwrap();
-        let _poll = start(&ui, source(), MockGps(None));
+        let _poll = start(&ui, source(), MockGps(None), root.into());
         assert!(ui.get_demo());
     }
 
@@ -394,6 +405,15 @@ mod tests {
             use slint::platform::WindowEvent;
             window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
             window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+            assert_eq!(*answer.borrow(), Some(expected));
+        }
+        for (x, expected) in [(90., false), (225., true)] {
+            use slint::platform::{PointerEventButton, WindowEvent};
+            answer.borrow_mut().take();
+            let position = slint::LogicalPosition::new(x, 323.);
+            let button = PointerEventButton::Left;
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
             assert_eq!(*answer.borrow(), Some(expected));
         }
     }

@@ -3,3 +3,4 @@ pub mod maps;
 pub mod navigation;
 pub mod package;
 pub mod receiver;
+pub mod wifi;
