@@ -60,3 +60,7 @@ The builder accepts OSM XML or Geofabrik `.osm.pbf` (via osmium-tool), clips a s
 ### Wi-Fi-only diagnostics
 
 A receiver started with `MOVENDO_WIFI_ONLY=1` advertises `wifi_only: true` in a successful begin status instead of Bluetooth data capabilities. It rejects both ordinary and windowed Bluetooth map frames with `wifi_only`. A missing `wifi` flag while strict means the network path is unavailable. Listener creation failure returns `wifi_listener`. The client also supports a compile-time strict override. If either side requires Wi-Fi, fail on an unavailable endpoint, connection or TLS failure, or an incomplete post-upload checkpoint. Keep the staging journal for a new begin. Neither side logs the ticket. The optional `MOVENDO_WIFI_PORT` overrides the listener port.
+
+### Optional recent coverage hint
+
+Linux Energia retains one missing rider tile location in RAM for up to 24 hours or until restart. Only locally confirmed, authenticated paired phones may read it. On a successful terminal list page with `installed:null`, protected BLE status may include `gap_e2:[512,5209]` (longitude then latitude rounded to hundredths of a degree). No timestamp, trail or device log is transmitted. Older peers omit or ignore this field. Connect treats it as approximate, clears it on disconnect and compares it against regions locally. It never initiates a download.

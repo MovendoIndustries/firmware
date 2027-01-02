@@ -70,6 +70,14 @@ impl<M: MapBackend> Ride<M> {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        if !self.map.demo(fix, z)
+            && !tiles
+                .iter()
+                .any(|t| t.left <= 160 && t.left > -96 && t.top <= 240 && t.top > -16)
+        {
+            bluetooth::missing(fix);
+        }
         let warning = if self.zoom.levels.is_empty() {
             "No offline map found"
         } else if tiles.is_empty() {

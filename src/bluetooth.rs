@@ -279,8 +279,10 @@ fn map_characteristics(
                             {
                                 snapshots.clear();
                             }
-                            let bytes = serde_json::to_vec(&receiver.lock().unwrap().status())
-                                .map_err(|_| ReqError::Failed)?;
+                            let mut status = receiver.lock().unwrap().status();
+                            GAP.lock().unwrap().annotate(&mut status);
+                            let bytes =
+                                serde_json::to_vec(&status).map_err(|_| ReqError::Failed)?;
                             if bytes.len() > 512 {
                                 return Err(ReqError::Failed);
                             }
@@ -474,4 +476,53 @@ mod tests {
         assert!(validate(0, b"MOVENDO/2").is_err());
         assert!(validate(0, b"").is_err());
     }
+}
+
+// Keep only one rounded coverage gap in volatile memory. Never add it to
+// public characteristics or to the receiver journal.
+#[derive(Default)]
+struct Gap(Option<(std::time::Instant, [i32; 2])>);
+static GAP: Mutex<Gap> = Mutex::new(Gap(None));
+
+pub fn missing(fix: movendo_firmware::navigation::Fix) {
+    GAP.lock().unwrap().0 = Some((
+        std::time::Instant::now(),
+        [
+            (fix.lon * 100.).round() as i32,
+            (fix.lat * 100.).round() as i32,
+        ],
+    ));
+}
+
+impl Gap {
+    fn annotate(&self, status: &mut serde_json::Value) {
+        if status.get("installed").is_some_and(|v| v.is_null())
+            && status["error"].is_null()
+            && let Some((at, cell)) = self.0
+            && at.elapsed().as_secs() < 86400
+        {
+            status["gap_e2"] = serde_json::json!(cell);
+        }
+    }
+}
+
+#[test]
+fn gap_only_on_terminal_inventory_page() {
+    use serde_json::json;
+    let mut gap = Gap(Some((std::time::Instant::now(), [512, 5209])));
+    for mut status in [
+        json!({}),
+        json!({"installed":{}}),
+        json!({"installed":null,"error":"unauthorized"}),
+    ] {
+        gap.annotate(&mut status);
+        assert!(status.get("gap_e2").is_none());
+    }
+    let mut s = json!({"installed":null});
+    gap.annotate(&mut s);
+    assert_eq!(s["gap_e2"], json!([512, 5209]));
+    gap.0.as_mut().unwrap().0 -= std::time::Duration::from_secs(86401);
+    let mut s = json!({"installed":null});
+    gap.annotate(&mut s);
+    assert!(s.get("gap_e2").is_none());
 }
