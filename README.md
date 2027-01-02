@@ -29,9 +29,9 @@ Open Movendo Connect on a separate phone. A blue Bluetooth icon appears beside t
 
 The advertised GATT service is `84a4c380-0a88-47ad-85a5-da02ce0b1c01`. Its write characteristic `84a4c380-0a88-47ad-85a5-da02ce0b1c02` still accepts ASCII `MOVENDO/1` at offset zero without pairing. The successful write response acknowledges only the greeting.
 
-Map control, data and status use separate characteristics ending in `1c03`, `1c04` and `1c05`. The optional `1c06` characteristic accepts up to 64 data frames per cumulative status check and syncs the batch before reporting the durable offset. Older Connect versions continue using `1c04`. BlueZ requires authenticated encryption and Secure Connections. Compare the six-digit code with the phone and choose **Confirm** on Energia (Y on the desktop), or **Reject** (N/Escape). The prompt times out after 60 seconds. Only a locally confirmed, paired peer can access maps; a system pairing created outside Energia must be removed and paired again. If pairing-agent registration or SD storage fails, the public greeting and offline map remain available while map writes stay disabled.
+Map control, data and status use separate characteristics ending in `1c03`, `1c04` and `1c05`. The optional `1c06` characteristic accepts up to 64 data frames per cumulative status check and syncs the batch before reporting the durable offset. Older Connect versions continue using `1c04`. BlueZ requires authenticated encryption and Secure Connections. For a new pairing, select Energia in Movendo Connect, scan the one-time QR code within 60 seconds and accept the phone’s Bluetooth prompt if shown. No press on Energia is required. Update both apps before pairing a new phone. Saved, authorized bonds continue to work without scanning. If pairing-agent registration or SD storage fails, the public greeting and offline map remain available while map writes stay disabled.
 
-![Local numeric pairing confirmation](docs/pairing.png)
+![One-time QR pairing on Energia](docs/pairing.png)
 
 The [shared v1 contract](docs/offline-maps-v1.md) defines catalog fields, MTU-safe framing, status, errors and resume. `MOVENDO_STORAGE_DIR` selects the persistent SD directory (default `maps/device`, ignored by Git). Keep the device identity, confirmation records, staged bytes and installed packages together. Do not copy that directory between physical devices. BlueZ keeps bond keys in its own system store.
 
@@ -95,11 +95,11 @@ Include **© OpenStreetMap contributors**, https://www.openstreetmap.org/copyrig
 - `MapBackend` isolates projection, PNG reading and vector rasterization. The viewport retains at most nine 256 × 256 RGBA images (2.25 MiB), evicts offscreen images and invalidates them when installed files change. Slint and the in-memory package indexes add memory beyond that bound. Tile parsing/decompression has explicit v1 limits. File reads and validation are synchronous.
 - `Gps` supplies fixes. Device buttons can invoke the same callbacks as the keyboard.
 
-The desktop build uses the Rust standard library and BlueZ, not MCU Bluetooth/SD drivers. Physical Android/iPhone numeric comparison, Secure Connections enforcement, long reads, MTU negotiation, throughput, radio interruption, power-loss durability, MCU memory, SD latency and power consumption still need hardware tests. See [verification and measurements](docs/offline-maps-verification.md); desktop results cannot establish Energia hardware performance.
+The desktop build uses the Rust standard library and BlueZ, not MCU Bluetooth/SD drivers. Physical Android/iPhone QR pairing, Secure Connections enforcement, long reads, MTU negotiation, throughput, radio interruption, power-loss durability, MCU memory, SD latency and power consumption still need hardware tests. See [verification and measurements](docs/offline-maps-verification.md); desktop results cannot establish Energia hardware performance.
 
 ## Verify
 
-Run `cargo test` for navigation, exact builder fixtures, durable receiver/error cases, live activation, offline restart, cross-region rendering and pairing-key callbacks. `cargo clippy --all-targets -- -D warnings` and `slint-viewer --check .` check Rust and UI diagnostics. `.agents/setup` installs the orb's build prerequisites.
+Run `cargo test` for navigation, exact builder fixtures, durable receiver/error cases, live activation, offline restart, cross-region rendering and QR pairing authorization. `cargo clippy --all-targets -- -D warnings` and `slint-viewer --check .` check Rust and UI diagnostics. `.agents/setup` installs the orb's build prerequisites.
 
 `cargo run --bin map-receiver -- SD_DIRECTORY` is an explicit host transport simulation: each stdin JSON line supplies `peer`, simulated `authorized`, and `control` (a fragment string), `data` (framed byte array) or `disconnect:true`; stdout returns the actual receiver status. This lets Connect test its real frames against the same implementation. The injected authorization flag is never exposed over Bluetooth.
 

@@ -391,30 +391,16 @@ mod tests {
                 capture(&window, PathBuf::from(dir).join(format!("{region}.rgb")));
             }
         }
-        ui.set_pairing_code("042731".into());
-        ui.set_pairing_peer("12:34:56:78:9A:BC".into());
+        #[cfg(target_os = "linux")]
+        {
+            // Shared QR wire test vector. Production always generates a fresh UUID.
+            let qr = bluetooth::qr_image(uuid::Uuid::from_u128(0x00112233445546778899aabbccddeeff));
+            assert_eq!(qr.size().width, qr.size().height);
+            assert!(qr.size().width <= 222 && qr.size().width >= 180);
+            ui.set_pairing_qr(qr);
+        }
         if let Some(dir) = env::var_os("MOVENDO_VECTOR_PREVIEW") {
             capture(&window, PathBuf::from(dir).join("pairing.rgb"));
-        }
-        let answer = Rc::new(RefCell::new(None));
-        let received = answer.clone();
-        ui.on_confirm_pairing(move |yes| {
-            *received.borrow_mut() = Some(yes);
-        });
-        for (key, expected) in [("n", false), ("y", true)] {
-            use slint::platform::WindowEvent;
-            window.dispatch_event(WindowEvent::KeyPressed { text: key.into() });
-            window.dispatch_event(WindowEvent::KeyReleased { text: key.into() });
-            assert_eq!(*answer.borrow(), Some(expected));
-        }
-        for (x, expected) in [(90., false), (225., true)] {
-            use slint::platform::{PointerEventButton, WindowEvent};
-            answer.borrow_mut().take();
-            let position = slint::LogicalPosition::new(x, 323.);
-            let button = PointerEventButton::Left;
-            window.dispatch_event(WindowEvent::PointerPressed { position, button });
-            window.dispatch_event(WindowEvent::PointerReleased { position, button });
-            assert_eq!(*answer.borrow(), Some(expected));
         }
     }
 }

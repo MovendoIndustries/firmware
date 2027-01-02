@@ -17,8 +17,14 @@ Service: `84a4c380-0a88-47ad-85a5-da02ce0b1c01`.
 - Data: `...1c04`, authenticated encrypted write-with-response only.
 - Status: `...1c05`, authenticated encrypted read (supports ATT long reads).
 - Optional window data: `...1c06`, authenticated encrypted writes without response.
+- Pairing: `...1c07`, public write with response.
+- Finish: `...1c08`, authenticated encrypted Secure Connections read and write with response.
 
-Use standard OS LE Secure Connections/numeric comparison. Energia shows the six-digit number and requires local confirmation; the phone confirms the same number. Reject/cancel/timeout does not grant access. The server additionally checks BlueZ's paired-device state and its durable local-confirmation record on every map operation. A pairing created by another system agent has no access: remove it in OS Bluetooth settings and pair again through Energia. The record alone grants no access without a paired, authenticated secure link. There is no custom encryption and no writable application pairing token. An adapter without authenticated pairing must fail closed for maps. Production must verify controller Secure Connections support; the desktop prototype alone cannot attest link security. A persistent `device_id` UUID in status identifies the receiver across sessions; Connect must bind unfinished transfers to it and its OS peer identifier.
+For new pairings, after the greeting, Connect writes the single byte `01` to pairing. Energia displays `MOVENDO:1:` followed by 32 uppercase hexadecimal characters encoding a random UUID v4 in network byte order. The challenge is private to the display, bound to one requesting Bluetooth address and valid for 60 seconds. A new request from that peer replaces the code. A single byte `00` cancels it. Disconnect and expiry also clear it.
+
+Use the **16 raw UUID bytes** as the HMAC-SHA256 key. Each proof is the first 16 bytes of HMAC over the indicated lowercase ASCII label without a terminator. Connect writes the `scan` proof to pairing. This authorizes one BlueZ confirmation for that peer on the serving adapter for another 60 seconds. Connect reads finish to trigger OS bonding if necessary and checks the `device` proof. It then writes the `finish` proof to finish. Only a matching finish on a paired secure link consumes the challenge and persists authorization. Never log the payload. The greeting, public proof and OS bond alone grant no map access.
+
+Connect reads protected status before saving the device. Saved peers skip the QR exchange. Every map operation still requires the BlueZ paired state, authenticated Secure Connections and the durable peer record. The scan replaces manual number comparison. This application exchange is not Bluetooth controller OOB pairing and does not provide independent protection against an active relay. Verify controller capabilities and pairing behavior on hardware before deployment. A persistent `device_id` UUID in status identifies the receiver across sessions; Connect must bind unfinished transfers to it and its OS peer identifier.
 
 ## Framing and status
 

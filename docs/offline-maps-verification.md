@@ -44,7 +44,7 @@ MOVENDO_LOW_SPACE_ROOT=/absolute/path/to/dedicated-low-space-tmpfs \
 cargo test --locked --features simulation --manifest-path movendo-connect/Cargo.toml -- --include-ignored --nocapture
 ```
 
-The host transport injects authorization for tests. It does not test the radio, ATT stack, controller or OS pairing. The real BlueZ server requests secure authenticated encrypted characteristics and checks both paired state and a durable local confirmation record. A public greeting alone never grants map access. Slint keyboard tests and a native real-pointer preview exercised confirm/reject callbacks; the preview's fixed pairing-code property deliberately keeps its modal visible, so its recording does not demonstrate pairing completion or dismissal.
+The host transport injects authorization for tests. It does not test the radio, ATT stack, controller or OS pairing. The real BlueZ server requests secure authenticated encrypted characteristics and checks both paired state and a durable local confirmation record. A public greeting alone never grants map access. For QR pairing, test a second phone during a pending scan, wrong or expired codes, camera denial, cancellation, disconnect, OS rejection, secure completion and saved-device reconnect. Verify that only successful completion adds a confirmed peer.
 
 ## Province redraws stay bounded on this host
 
@@ -76,7 +76,7 @@ The renderer has no place-name layers, so the supplied DM Sans place-label setti
 
 ## Hardware and hosting remain release gates
 
-There was no Bluetooth adapter in the orb. Physical Android/iPhone numeric comparison, reject/cancel/timeout, bonded reconnect, Secure Connections enforcement, ATT long reads, negotiated MTU, throughput, radio interruptions, SD power-loss durability, MCU memory and display latency remain unverified. Standard OS pairing is used; no custom cryptography is introduced.
+There was no Bluetooth adapter in the orb. Physical Android/iPhone QR pairing, reject/cancel/timeout, bonded reconnect, Secure Connections enforcement, ATT long reads, negotiated MTU, throughput, radio interruptions, SD power-loss durability, MCU memory and display latency remain unverified. The OS handles link encryption. The QR exchange authorizes the peer at the application layer.
 
 Do not choose a province-wide Bluetooth download on these timings alone. The package is 196.43 MB and the protocol uses durable response writes; measure real throughput and battery cost before choosing production region sizes. Production HTTPS hosting, bandwidth and refresh policy are not configured. The builder includes OSM attribution, ODbL notices and corresponding downloadable source databases; publish those sources with distributed packages.
 

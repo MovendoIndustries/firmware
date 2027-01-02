@@ -1,29 +1,3 @@
-component PairingButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> primary;
-    callback clicked();
-    height: 44px;
-    horizontal-stretch: 1;
-    border-radius: 6px;
-    background: touch.pressed ? #162e36 : primary ? #1455bc : #e0e9ed;
-    accessible-role: button;
-    accessible-label: text;
-    accessible-action-default => { root.clicked(); }
-
-    Text {
-        text: root.text;
-        color: root.primary || touch.pressed ? #fff : #162e36;
-        font-size: 14px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        clicked => { root.clicked(); }
-    }
-}
-
 export struct MapTile {
     left: int,
     top: int,
@@ -44,20 +18,13 @@ export component AppWindow inherits Window {
     in property <int> scale-width;
     in property <string> scale-label;
     in property <int> zoom;
-    in property <string> pairing-code;
-    in property <string> pairing-peer;
+    in property <image> pairing-qr;
     callback zoom-in();
     callback zoom-out();
-    callback confirm-pairing(bool);
     forward-focus: keys;
 
     keys := FocusScope {
         capture-key-pressed(event) => {
-            if root.pairing-code != "" {
-                if event.text == "y" { root.confirm-pairing(true); }
-                if event.text == "n" || event.text == Key.Escape { root.confirm-pairing(false); }
-                return accept;
-            }
             if (event.text == "+" || event.text == "=" || event.text == Key.UpArrow) {
                 root.zoom-in();
                 return accept;
@@ -207,66 +174,41 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.pairing-code != "": Rectangle {
-            background: #162e36bb;
+        if root.pairing-qr.width > 0: Rectangle {
+            background: #162e36cc;
 
             TouchArea { }
 
             Rectangle {
-                x: 12px;
-                y: 119px;
-                width: parent.width - 24px;
-                height: 242px;
-                border-radius: 12px;
-                background: #fff;
+                width: 280px;
+                height: 358px;
+                border-radius: 16px;
+                background: white;
 
                 VerticalLayout {
-                    padding: 16px;
+                    alignment: center;
                     spacing: 8px;
 
                     Text {
-                        text: "Pair with phone?";
+                        text: "Pair with Energia";
                         font-size: 21px;
                         font-weight: 700;
                         color: #162e36;
                         horizontal-alignment: center;
                     }
 
-                    Text {
-                        text: "Confirm the same code on your phone";
-                        font-size: 12px;
-                        color: #162e36;
-                        horizontal-alignment: center;
+                    Image {
+                        source: root.pairing-qr;
+                        height: root.pairing-qr.height * 1px;
+                        image-fit: contain;
+                        image-rendering: pixelated;
                     }
 
                     Text {
-                        text: root.pairing-code;
-                        font-size: 38px;
-                        font-weight: 800;
-                        color: #1865d8;
+                        text: "Scan in Movendo Connect\nwithin 60 seconds";
+                        font-size: 15px;
+                        color: #455962;
                         horizontal-alignment: center;
-                    }
-
-                    Text {
-                        text: root.pairing-peer;
-                        font-size: 11px;
-                        color: #556469;
-                        horizontal-alignment: center;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-
-                        PairingButton {
-                            text: "Reject (N)";
-                            clicked => { root.confirm-pairing(false); }
-                        }
-
-                        PairingButton {
-                            primary: true;
-                            text: "Confirm (Y)";
-                            clicked => { root.confirm-pairing(true); }
-                        }
                     }
                 }
             }
