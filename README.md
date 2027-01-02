@@ -2,6 +2,8 @@
 
 A 320 × 480 desktop prototype of the cycling computer's north-up map. The navy Movendo NavArrow tracks the simulated rider. Its size stays constant while the map zooms. The map has no zoom-level badge; the metric scale remains visible.
 
+The interface uses [DM Serif Display](assets/DMSerifDisplay-OFL.txt) for headings and [DM Sans](assets/DMSans-OFL.txt) for body text and controls. The four static DM Sans weights (400, 600, 700 and 800) come from `assets/DMSans.ttf` at optical size 14.
+
 ![Demo map with north indicator, centered navy NavArrow and metric scale](docs/map.png)
 
 It also draws offline cycling vectors built from OpenStreetMap. The real Utrecht-centre pilot is separate from the fictional PNG demo and the small synthetic transfer fixtures. The vector map uses warm land `#FFEBD7`, water `#93BBF3` and greenspace `#93F3EF`. Light outlines keep cycling routes and unpaved markings readable. The PNG demo retains its original map colors.
