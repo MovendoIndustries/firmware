@@ -135,3 +135,5 @@ MOVENDO_WIFI_ONLY=1 MOVENDO_WIFI_ADDR=192.168.1.25 MOVENDO_WIFI_PORT=47281 cargo
 This still needs a Bluetooth connection. Both Bluetooth map data paths reject payloads, even from an older client. Pairing, control, status and activation continue over Bluetooth. The receiver opens the configured TCP port only when the phone requests a transfer. The default firmware port is 47281. Omit MOVENDO_WIFI_ONLY and use a normal Connect build to restore automatic fallback.
 
 Firmware prints [maps] events to stderr for negotiation, listener creation, TCP acceptance, TLS and ticket verification, failures and traffic counts by transport. Elapsed time starts at begin, includes setup and ends at the logged event. The installed summary also includes package checks. The summary after a reconnect covers only bytes sent since resume.
+
+See [static distribution and rollback](docs/static-maps.md) for the automated Utrecht release workflow.
