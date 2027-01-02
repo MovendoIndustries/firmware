@@ -5,7 +5,8 @@ mod bluetooth;
 
 use movendo_firmware::{
     maps::{LocalDirectory, MapBackend, MapImport, OfflineMap, RenderedTile},
-    navigation::{Fix, Gps, Key, MockGps, Zoom, visible},
+    navigation::{Fix, Gps, Key, MockGps, Zoom, viewport},
+    riding::{Camera, Motion, View},
 };
 use std::{cell::RefCell, env, path::PathBuf, rc::Rc, time::Duration};
 
@@ -15,29 +16,52 @@ struct Ride<M> {
     map: M,
     zoom: Zoom,
     fix: Option<Fix>,
+    camera: Camera,
+    motion: Motion,
     visible_tiles: Vec<(Key, RenderedTile)>,
 }
 
 impl<M: MapBackend> Ride<M> {
     fn refresh(&mut self, ui: &AppWindow) {
-        let z = self.zoom.current();
-        ui.set_zoom(z.into());
+        ui.set_zoom(self.zoom.current().into());
         let Some(fix) = self.fix else {
             self.visible_tiles.clear();
             ui.set_map_labels(Default::default());
             ui.set_warning("Waiting for GPS".into());
             ui.set_has_fix(false);
+            ui.set_frame(Default::default());
+            ui.set_turn(Default::default());
+            ui.set_rotated(false);
             ui.set_tiles(Default::default());
             return;
         };
+        let view = self.camera.update(fix, &self.motion, &mut self.zoom);
+        let z = self.zoom.current();
+        ui.set_zoom(z.into());
         ui.set_has_fix(true);
+        ui.set_rider_x(view.rider[0]);
+        ui.set_rider_y(view.rider[1]);
+        let rotated = view.bearing != 0.;
+        if ui.get_rotated() != rotated {
+            self.visible_tiles.clear();
+            ui.set_rotated(rotated);
+        }
+        if rotated {
+            let svg = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><path transform="rotate({} 16 16)" fill="#162e36" d="M16 1 L20 7 L12 7 Z"/></svg>"##,
+                -view.bearing
+            );
+            ui.set_compass(slint::Image::load_from_svg_data(svg.as_bytes()).unwrap());
+        }
+        let street = self.camera.street(&self.motion);
+        ui.set_turn(street.unwrap_or_default().into());
         ui.set_demo(self.map.demo(fix, z));
         // Slint's software renderer ignores item rotation transforms. Rotate
         // the unchanged SVG in its own coordinate system before rasterization.
         // The supplied artwork points 41.55 degrees west of north.
         let arrow = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="31" viewBox="0 0 32 31"><g transform="rotate({} 16 15.5)">{}</g></svg>"#,
-            fix.heading + 41.55,
+            view.heading + 41.55,
             include_str!("../ui/NavArrow.svg")
         );
         ui.set_nav_arrow(
@@ -47,7 +71,7 @@ impl<M: MapBackend> Ride<M> {
         ui.set_scale_width(width);
         ui.set_scale_label(label.into());
 
-        let positions = visible(self.map.project(fix, z), z);
+        let positions = viewport(self.map.project(fix, z), z, &view);
         let expected = positions.len();
         // FileTileSource decodes on every read. Retain only images still on screen.
         self.visible_tiles
@@ -57,7 +81,7 @@ impl<M: MapBackend> Ride<M> {
         if !self.zoom.levels.is_empty() {
             for pos in &positions {
                 if !self.visible_tiles.iter().any(|(k, _)| *k == pos.key)
-                    && let Some(tile) = self.map.tile(pos.key)
+                    && let Some(tile) = self.map.tile_layer(pos.key, rotated)
                 {
                     self.visible_tiles.push((pos.key, tile));
                 }
@@ -71,10 +95,9 @@ impl<M: MapBackend> Ride<M> {
             }
         }
         #[cfg(target_os = "linux")]
-        if !self.map.demo(fix, z)
-            && !tiles
-                .iter()
-                .any(|t| t.left <= 160 && t.left > -96 && t.top <= 240 && t.top > -16)
+        if !tiles
+            .iter()
+            .any(|t| t.left <= 160 && t.left > -96 && t.top <= 240 && t.top > -16)
         {
             bluetooth::missing(fix);
         }
@@ -87,14 +110,70 @@ impl<M: MapBackend> Ride<M> {
         } else {
             ""
         };
-        ui.set_map_labels(movendo_firmware::labels::render(
+        ui.set_map_labels(movendo_firmware::labels::render_view(
             &positions,
             &self.visible_tiles,
             width,
+            &view,
+            street,
         ));
         ui.set_warning(warning.into());
-        ui.set_tiles(tiles.as_slice().into());
+        if view.bearing != 0. || view.rider != [160., 240.] {
+            ui.set_frame(frame(&tiles, &view));
+        } else {
+            ui.set_frame(Default::default());
+            ui.set_tiles(tiles.as_slice().into());
+        }
     }
+}
+
+// Inverse sample pixel centres. A common origin for every tile prevents
+// hairline gaps at seams, including when heading crosses north.
+fn frame(tiles: &[MapTile], view: &View) -> slint::Image {
+    let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(320, 480);
+    let left = tiles.iter().map(|t| t.left).min().unwrap_or(0);
+    let top = tiles.iter().map(|t| t.top).min().unwrap_or(0);
+    // The viewport diagonal is < 3 tiles, plus a partial tile at the origin.
+    let mut grid = std::array::from_fn::<_, 4, _>(|_| std::array::from_fn::<_, 4, _>(|_| None));
+    for tile in tiles {
+        grid[((tile.top - top) / 256) as usize][((tile.left - left) / 256) as usize] =
+            tile.bitmap.to_rgba8();
+    }
+    let sample = |x: i32, y: i32| {
+        let (x, y) = (x as usize, y as usize);
+        let image = grid.get(y / 256)?.get(x / 256)?.as_ref()?;
+        Some(image.as_slice()[(y % 256) * 256 + x % 256])
+    };
+    for (i, pixel) in buffer.make_mut_slice().iter_mut().enumerate() {
+        let [x, y] = view.world([(i % 320) as f32 + 0.5, (i / 320) as f32 + 0.5]);
+        let (x, y) = (x - left as f32, y - top as f32);
+        let Some(center) = sample(x.floor() as i32, y.floor() as i32) else {
+            continue;
+        };
+        if view.bearing % 90. == 0. {
+            *pixel = center;
+            continue;
+        }
+        // Bilinear sampling across tile boundaries keeps thin roads continuous.
+        let (u, v) = ((x - 0.5).floor() as i32, (y - 0.5).floor() as i32);
+        let (dx, dy) = (x - 0.5 - u as f32, y - 0.5 - v as f32);
+        let a = sample(u, v).unwrap_or(center);
+        let b = sample(u + 1, v).unwrap_or(center);
+        let c = sample(u, v + 1).unwrap_or(center);
+        let d = sample(u + 1, v + 1).unwrap_or(center);
+        let mix = |a: u8, b: u8, c: u8, d: u8| {
+            let upper = a as f32 + (b as f32 - a as f32) * dx;
+            let lower = c as f32 + (d as f32 - c as f32) * dx;
+            (upper + (lower - upper) * dy).round() as u8
+        };
+        *pixel = slint::Rgba8Pixel {
+            r: mix(a.r, b.r, c.r, d.r),
+            g: mix(a.g, b.g, c.g, d.g),
+            b: mix(a.b, b.b, c.b, d.b),
+            a: mix(a.a, b.a, c.a, d.a),
+        };
+    }
+    slint::Image::from_rgba8(buffer)
 }
 
 fn connect(
@@ -107,15 +186,28 @@ fn connect(
         map,
         zoom,
         fix: gps.fix(),
+        camera: Default::default(),
+        motion: Default::default(),
         visible_tiles: Vec::new(),
     }));
+    ride.borrow_mut().motion = Motion::read();
     ride.borrow_mut().refresh(ui);
+    let modes = ride.clone();
+    let weak = ui.as_weak();
+    ui.on_camera(move |key| {
+        if let Some(ui) = weak.upgrade() {
+            let mut ride = modes.borrow_mut();
+            ride.camera.toggle(key.as_str());
+            ride.refresh(&ui);
+        }
+    });
     let button = |delta| {
         let ride = ride.clone();
         let weak = ui.as_weak();
         move || {
             let Some(ui) = weak.upgrade() else { return };
             let mut state = ride.borrow_mut();
+            state.camera.manual = true;
             if state.zoom.step(delta) {
                 state.refresh(&ui);
             }
@@ -150,7 +242,10 @@ fn connect(
             } else {
                 false
             };
-            if state.fix != fix || changed {
+            let motion = Motion::read();
+            let fix = state.camera.stabilize(state.fix, fix, &motion);
+            if state.fix != fix || changed || motion != state.motion {
+                state.motion = motion;
                 state.fix = fix;
                 state.refresh(&ui);
             }
@@ -238,6 +333,8 @@ mod tests {
             map,
             zoom: Zoom::new(vec![12]),
             fix: Fix::parse("52.09 5.12 90"),
+            camera: Default::default(),
+            motion: Default::default(),
             visible_tiles: Vec::new(),
         };
         for z in 12..=17 {
@@ -253,10 +350,51 @@ mod tests {
             }
             let overlay = ui.get_map_labels().to_rgba8().unwrap();
             assert!(
-                overlay.as_bytes().chunks_exact(4).any(|p| p[3] > 200),
+                overlay.as_slice().iter().any(|p| p.a > 200),
                 "no labels at zoom {z}"
             );
         }
+
+        ride.zoom = Zoom::new(ride.map.levels());
+        for key in ["h", "l", "a", "i"] {
+            ride.camera.toggle(key);
+        }
+        for (name, heading, speed, level) in [
+            ("heading", 90., 20., 16),
+            ("fast", 47., 35., 15),
+            ("turn", 90., 21., 17),
+        ] {
+            ride.motion = if name == "turn" {
+                serde_json::from_str(include_str!("../maps/utrecht-osm/approach.json")).unwrap()
+            } else {
+                Motion {
+                    speed_kmh: Some(speed),
+                    ..Default::default()
+                }
+            };
+            ride.fix.as_mut().unwrap().heading = heading;
+            ride.refresh(&ui);
+            assert_eq!(ui.get_zoom(), level);
+            assert_eq!(ui.get_rider_y(), 328.);
+            assert_eq!(ui.get_turn().is_empty(), name != "turn");
+            let pixels = ui.get_frame().to_rgba8().unwrap();
+            assert!(
+                pixels.as_slice().iter().all(|p| p.a == 255),
+                "unfilled pixels at {heading}"
+            );
+            assert!(
+                pixels
+                    .as_slice()
+                    .iter()
+                    .any(|p| (p.r, p.g, p.b, p.a) == (255, 235, 215, 255))
+            );
+            if let Some(dir) = env::var_os("MOVENDO_VECTOR_PREVIEW") {
+                capture(&window, PathBuf::from(dir).join(format!("{name}.rgb")));
+            }
+        }
+        ride.fix = None;
+        ride.refresh(&ui);
+        assert!(ui.get_turn().is_empty() && !ui.get_has_fix());
     }
 
     #[test]
@@ -308,6 +446,8 @@ mod tests {
             map: OfflineMap::with_store("maps/demo".into(), "maps/demo".into()),
             zoom: Zoom::new(vec![15]),
             fix: None,
+            camera: Default::default(),
+            motion: Default::default(),
             visible_tiles: Vec::new(),
         };
         ride.refresh(&ui);
@@ -415,6 +555,8 @@ mod tests {
             zoom: Zoom::new(map.levels()),
             map,
             fix: None,
+            camera: Default::default(),
+            motion: Default::default(),
             visible_tiles: Vec::new(),
         };
         for (region, lon) in [("west", 5.120), ("boundary", 5.125), ("east", 5.135)] {

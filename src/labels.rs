@@ -32,6 +32,7 @@ fn distance(a: Point, b: Point) -> f32 {
 }
 
 struct Layout {
+    rider: Point,
     canvas: Pixmap,
     // Occupied circles along each baseline approximate rotated text bounds.
     occupied: Vec<(Point, f32)>,
@@ -96,7 +97,7 @@ impl Layout {
             if place {
                 let [x, y] = line[0];
                 options.push(([x, y], 0.));
-                if distance([x, y], [160., 240.]) < 50. {
+                if distance([x, y], self.rider) < 50. {
                     options.push(([x, y - 54.], 0.));
                     options.push(([x, y + 54.], 0.));
                 }
@@ -132,7 +133,7 @@ impl Layout {
             }
         }
         if !place {
-            options.sort_by_key(|(p, _)| distance(*p, [160., 240.]) as i32);
+            options.sort_by_key(|(p, _)| distance(*p, self.rider) as i32);
         }
         for (center, angle) in options {
             if !self.reserve(center, angle, width, size * 0.75 + 3.) {
@@ -170,14 +171,11 @@ impl Layout {
 
 // OSM splits a street at changes of access, direction and surface.
 fn join(lines: &mut Vec<Vec<Point>>, mut next: Vec<Point>) {
-    loop {
-        let Some(i) = lines.iter().position(|l| {
-            [l[0], *l.last().unwrap()]
-                .iter()
-                .any(|&p| distance(p, next[0]) < 0.05 || distance(p, *next.last().unwrap()) < 0.05)
-        }) else {
-            break;
-        };
+    while let Some(i) = lines.iter().position(|l| {
+        [l[0], *l.last().unwrap()]
+            .iter()
+            .any(|&p| distance(p, next[0]) < 0.05 || distance(p, *next.last().unwrap()) < 0.05)
+    }) {
         let mut prev = lines.swap_remove(i);
         if distance(prev[0], next[0]) < 0.05 || distance(prev[0], *next.last().unwrap()) < 0.05 {
             prev.reverse();
@@ -196,10 +194,25 @@ pub fn render(
     tiles: &[(Key, RenderedTile)],
     scale_width: i32,
 ) -> slint::Image {
-    let mut names = BTreeMap::<(u8, &str), Vec<Vec<Point>>>::new();
+    render_view(positions, tiles, scale_width, &Default::default(), None)
+}
+pub fn render_view(
+    positions: &[Placement],
+    tiles: &[(Key, RenderedTile)],
+    scale_width: i32,
+    view: &crate::riding::View,
+    street: Option<&str>,
+) -> slint::Image {
+    let mut names = BTreeMap::<(bool, u8, &str), Vec<Vec<Point>>>::new();
     let mut arrows = Vec::new();
+    let mut markers = Vec::new();
     let mut seen = HashSet::new();
-    let mut occupied = vec![([160., 240.], 30.)];
+    let mut occupied = vec![(view.rider, 30.)];
+    if street.is_some() {
+        for x in (10..220).step_by(10) {
+            occupied.push(([x as f32, 30.], 24.));
+        }
+    }
     for x in (10..scale_width + 40).step_by(10) {
         occupied.push(([x as f32, 446.], 26.));
     }
@@ -208,9 +221,16 @@ pub fn render(
             continue;
         };
         for f in &tile.annotations {
-            let project = |[x, y]: Point| [x + pos.left as f32, y + pos.top as f32];
+            let project = |[x, y]: Point| view.screen([x + pos.left as f32, y + pos.top as f32]);
             let [x, y] = project(f.points[0]);
             if matches!(f.kind.as_str(), "junction" | "repair") {
+                if view.bearing != 0.
+                    && !markers
+                        .iter()
+                        .any(|(point, _)| distance(*point, [x, y]) < 24.)
+                {
+                    markers.push(([x, y], f));
+                }
                 occupied.push(([x, y], 11.));
                 continue;
             }
@@ -250,7 +270,9 @@ pub fn render(
                 "neighbourhood" => 2,
                 _ => 3 + road_style(&f.road, pos.key.z).0,
             };
-            let lines = names.entry((rank, &f.name)).or_default();
+            let lines = names
+                .entry((street != Some(f.name.as_str()), rank, &f.name))
+                .or_default();
             if rank < 3 {
                 lines.push(line);
             } else {
@@ -258,18 +280,22 @@ pub fn render(
             }
         }
     }
-    if names.is_empty() && arrows.is_empty() {
+    if names.is_empty() && arrows.is_empty() && markers.is_empty() {
         return Default::default();
     }
     let mut layout = Layout {
+        rider: view.rider,
         canvas: Pixmap::new(WIDTH as u32, HEIGHT as u32).unwrap(),
         occupied,
     };
+    for ([x, y], feature) in markers {
+        crate::maps::draw_marker(&mut layout.canvas, feature, x.round(), y.round());
+    }
     let place_font =
         Face::parse(include_bytes!("../assets/LiberationSans-Regular.ttf"), 0).unwrap();
     let street_font = Face::parse(include_bytes!("../assets/DMSans.ttf"), 0).unwrap();
     let mut drawn = HashSet::new();
-    for ((rank, name), lines) in names {
+    for ((_, rank, name), lines) in names {
         if drawn.contains(name) {
             continue;
         }
@@ -333,6 +359,7 @@ mod tests {
     fn placement_avoids_rider_edges_and_crossing_names() {
         let mut layout = Layout {
             canvas: Pixmap::new(320, 480).unwrap(),
+            rider: [160., 240.],
             occupied: vec![([160., 240.], 30.)],
         };
         assert!(!layout.reserve([160., 240.], 0., 100., 12.));
@@ -366,16 +393,8 @@ mod tests {
         let reverse = pixels(-1);
         assert_ne!(forward.as_bytes(), reverse.as_bytes());
         assert_eq!(
-            forward
-                .as_bytes()
-                .chunks_exact(4)
-                .filter(|p| p[3] > 0)
-                .count(),
-            reverse
-                .as_bytes()
-                .chunks_exact(4)
-                .filter(|p| p[3] > 0)
-                .count()
+            forward.as_slice().iter().filter(|p| p.a > 0).count(),
+            reverse.as_slice().iter().filter(|p| p.a > 0).count()
         );
     }
 }

@@ -48,6 +48,30 @@ MOVENDO_GPS_FILE=/tmp/energia-gps cargo run
 
 In another terminal, run `printf '0.0002 0.0003 180\n' > /tmp/energia-gps`. Within a second the arrow should point south and the map should move underneath it. A missing or invalid fix hides the marker until a valid fix arrives.
 
+### Optional ride camera
+
+Modes start off and last for this session. Use the lowercase keys in the map window. Buttons on future hardware can invoke the same camera callback.
+
+| Key | Effect |
+| --- | --- |
+| h | Toggle heading-up. The fixed north indicator points towards north. |
+| l | Toggle look-ahead. The rider moves opposite the direction of travel, up to 88 pixels vertically or 64 horizontally. |
+| a | Toggle speed zoom. Move from 16 to 15 at 30 km/h and return below 25 km/h. |
+| i | Toggle intersection zoom and street priority. Enter zoom 17 within 80 m, leave beyond 110 m or when the turn clears. |
+| + or − | Override automatic zoom. Press r to resume, or toggle a zoom mode. |
+
+The closest available zoom is used. Below 3 km/h the camera centres and holds direction, filtering GPS drift under five metres. Heading changes under three degrees are suppressed. Loss of GPS clears the marker and map. The original three-number GPS input still works. For simulated speed and upcoming manoeuvres, use the Utrecht setup below with this extra environment variable:
+
+```sh
+export MOVENDO_MOTION_FILE="$PWD/maps/utrecht-osm/approach.json"
+```
+
+This optional JSON file is polled alongside GPS. Test with `{"speed_kmh":35}` for open-road riding, or `{"speed_kmh":21,"turn_m":55,"street":"Oudegracht"}` for the supplied turn. Clear the turn after passing it. Missing data disables turn guidance and speed zoom falls back to 16. The values come from the simulator. No route calculation, automatic intersection detection, live GPS or speed sensor integration is implied.
+
+Heading-up reprojects the raster and lays out DM Sans street names and upright place labels on the transformed geometry. The next street gets first choice of space. The rotated footprint can span up to four tile columns and rows, plus a 320 × 480 RGBA output buffer and temporary image conversions. Profile memory and frame times on hardware before enabling these modes by default.
+
+![Utrecht heading-up at 16, fast at 15 and approaching Oudegracht at 17](docs/riding.png)
+
 ## Load maps from an SD card
 
 Copy a trusted Web Mercator XYZ tile directory to the card. Use 256 × 256 PNGs at `<root>/<zoom>/<x>/<y>.png`, with zoom levels 0–22 and Y increasing southward. For example, copy the contents of `maps/demo` (including `DEMO.txt` to retain the DEMO label) to `/media/sd/energia` and run
@@ -93,7 +117,7 @@ Include **© OpenStreetMap contributors**, https://www.openstreetmap.org/copyrig
 ## Firmware boundaries
 
 - `MapImport` provides the optional PNG directory. `Receiver` stages one peer/package-bound transfer and activates a validated vector package.
-- `MapBackend` isolates projection, PNG reading and vector rasterization. The viewport retains at most nine 256 × 256 RGBA images (2.25 MiB), evicts offscreen images and invalidates them when installed files change. Slint and the in-memory package indexes add memory beyond that bound. Tile parsing/decompression has explicit v1 limits. File reads and validation are synchronous.
+- `MapBackend` isolates projection, PNG reading and vector rasterization. The default viewport retains at most nine 256 × 256 RGBA images (2.25 MiB), evicts offscreen images and invalidates them when installed files change. Slint and the in-memory package indexes add memory beyond that bound. Tile parsing/decompression has explicit v1 limits. File reads and validation are synchronous.
 - `Gps` supplies fixes. Device buttons can invoke the same callbacks as the keyboard.
 
 The desktop build uses the Rust standard library and BlueZ, not MCU Bluetooth/SD drivers. Physical Android/iPhone numeric comparison, Secure Connections enforcement, long reads, MTU negotiation, throughput, radio interruption, power-loss durability, MCU memory, SD latency and power consumption still need hardware tests. See [verification and measurements](docs/offline-maps-verification.md); desktop results cannot establish Energia hardware performance.

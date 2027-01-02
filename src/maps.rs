@@ -12,7 +12,10 @@ pub struct RenderedTile {
 
 pub trait MapBackend {
     fn project(&self, fix: Fix, zoom: u8) -> (f64, f64);
-    fn tile(&self, key: Key) -> Option<RenderedTile>;
+    fn tile(&self, key: Key) -> Option<RenderedTile> {
+        self.tile_layer(key, false)
+    }
+    fn tile_layer(&self, key: Key, defer_markers: bool) -> Option<RenderedTile>;
     fn demo(&self, fix: Fix, zoom: u8) -> bool;
     fn reload(&mut self) -> Option<Vec<u8>> {
         None
@@ -69,7 +72,7 @@ impl MapBackend for OfflineMap {
             })
     }
 
-    fn tile(&self, key: Key) -> Option<RenderedTile> {
+    fn tile_layer(&self, key: Key, defer_markers: bool) -> Option<RenderedTile> {
         let mut features = Vec::new();
         let mut found = false;
         for p in &self.packages {
@@ -84,7 +87,7 @@ impl MapBackend for OfflineMap {
             }
         }
         if found {
-            let bitmap = render(&mut features, key.z);
+            let bitmap = render(&mut features, key.z, defer_markers);
             features.retain(|f| {
                 matches!(f.kind.as_str(), "junction" | "repair" | "place")
                     || (matches!(f.kind.as_str(), "road" | "cycleway")
@@ -186,7 +189,7 @@ pub(crate) fn road_style(class: &str, z: u8) -> (u8, f32) {
     (rank, widths[z.clamp(12, 17) as usize - 12])
 }
 
-fn render(features: &mut [Feature], z: u8) -> Image {
+fn render(features: &mut [Feature], z: u8, defer_markers: bool) -> Image {
     let mut pixmap = Pixmap::new(256, 256).unwrap();
     // Movendo Navigation day palette; raster demos keep their original colors.
     pixmap.fill(Color::from_rgba8(0xff, 0xeb, 0xd7, 255));
@@ -245,26 +248,8 @@ fn render(features: &mut [Feature], z: u8) -> Image {
                     continue;
                 }
                 markers.push((x, y));
-                let radius = if f.kind == "junction" { 10. } else { 7. };
-                let Some(circle) = PathBuilder::from_circle(x, y, radius) else {
-                    continue;
-                };
-                pixmap.fill_path(
-                    &circle,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-                paint.set_color_rgba8(255, 255, 255, 255);
-                if f.kind == "junction" {
-                    draw_digits(&mut pixmap, &f.label, x, y, &paint);
-                } else {
-                    for (dx, dy, w, h) in [(-4., -1., 8., 2.), (-1., -4., 2., 8.)] {
-                        if let Some(r) = tiny_skia::Rect::from_xywh(x + dx, y + dy, w, h) {
-                            pixmap.fill_rect(r, &paint, Transform::identity(), None);
-                        }
-                    }
+                if !defer_markers {
+                    draw_marker(&mut pixmap, f, x, y);
                 }
                 continue;
             }
@@ -361,6 +346,35 @@ fn draw_digits(pixmap: &mut Pixmap, label: &str, x: f32, y: f32, paint: &Paint) 
                 )
             {
                 pixmap.fill_rect(r, paint, Transform::identity(), None);
+            }
+        }
+    }
+}
+
+pub(crate) fn draw_marker(pixmap: &mut Pixmap, f: &Feature, x: f32, y: f32) {
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Default::default()
+    };
+    paint.set_color_rgba8(24, 106, 72, 255);
+    let radius = if f.kind == "junction" { 10. } else { 7. };
+    let Some(circle) = PathBuilder::from_circle(x, y, radius) else {
+        return;
+    };
+    pixmap.fill_path(
+        &circle,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+    paint.set_color_rgba8(255, 255, 255, 255);
+    if f.kind == "junction" {
+        draw_digits(pixmap, &f.label, x, y, &paint);
+    } else {
+        for (dx, dy, w, h) in [(-4., -1., 8., 2.), (-1., -4., 2., 8.)] {
+            if let Some(r) = tiny_skia::Rect::from_xywh(x + dx, y + dy, w, h) {
+                pixmap.fill_rect(r, &paint, Transform::identity(), None);
             }
         }
     }

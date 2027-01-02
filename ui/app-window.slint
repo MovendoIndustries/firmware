@@ -47,6 +47,13 @@ export component AppWindow inherits Window {
     in property <int> zoom;
     in property <string> pairing-code;
     in property <string> pairing-peer;
+    in property <image> frame;
+    in property <float> rider-x: 160;
+    in property <float> rider-y: 240;
+    in property <bool> rotated;
+    in property <image> compass;
+    in property <string> turn;
+    callback camera(string);
     callback zoom-in();
     callback zoom-out();
     callback confirm-pairing(bool);
@@ -67,7 +74,17 @@ export component AppWindow inherits Window {
                 root.zoom-out();
                 return accept;
             }
+            if event.text == "h" || event.text == "l" || event.text == "a" || event.text == "i" || event.text == "r" {
+                root.camera(event.text);
+                return accept;
+            }
             return reject;
+        }
+
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.frame;
         }
 
         for tile in root.tiles: Image {
@@ -85,8 +102,8 @@ export component AppWindow inherits Window {
         }
 
         if root.has-fix: Image {
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
+            x: root.rider-x * 1px - self.width / 2;
+            y: root.rider-y * 1px - self.height / 2;
             width: 48px;
             height: 46.5px;
             source: root.nav-arrow;
@@ -135,16 +152,41 @@ export component AppWindow inherits Window {
             border-width: 1px;
             border-color: #bac6c5;
 
+            if root.rotated: Image {
+                x: 1px;
+                y: 1px;
+                width: 32px;
+                height: 32px;
+                source: root.compass;
+            }
             Text {
                 text: "N";
                 color: #162e36;
-                font-size: 17px;
+                font-size: root.rotated ? 13px : 17px;
                 font-weight: 800;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
         }
 
+        if root.turn != "" && !root.demo: Rectangle {
+            x: 12px;
+            y: 12px;
+            width: 206px;
+            height: 34px;
+            border-radius: 8px;
+            background: #162e36;
+
+            Text {
+                x: 8px;
+                width: parent.width - 16px;
+                text: "Next · " + root.turn;
+                color: white;
+                font-size: 14px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
         if root.warning != "": Rectangle {
             x: 16px;
             y: parent.height - 110px;
