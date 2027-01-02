@@ -4,11 +4,13 @@ A 320 × 480 desktop prototype of the cycling computer's north-up map. The navy 
 
 ![Demo map with north indicator, centered navy NavArrow and metric scale](docs/map.png)
 
-It also draws offline cycling vectors built from OpenStreetMap. The real Utrecht-centre pilot is separate from the fictional PNG demo and the small synthetic transfer fixtures. Vectors use the supplied Movendo Navigation day colors: land `#9c7852`, water `#52719c`, and greenspace `#529c98`. Light outlines keep cycling routes and unpaved markings readable. The PNG demo retains its original map colors.
+It also draws offline cycling vectors built from OpenStreetMap. The real Utrecht-centre pilot is separate from the fictional PNG demo and the small synthetic transfer fixtures. The vector map uses warm land `#FFEBD7`, water `#93BBF3` and greenspace `#93F3EF`. Light outlines keep cycling routes and unpaved markings readable. The PNG demo retains its original map colors.
 
-The supplied arrow SVG is used unchanged, with its existing heading correction and fixed 48 × 46.5 display size. The style's DM Sans place-label settings have no corresponding layers in this renderer, which only labels numbered cycling junctions; no place-name layers or Mapbox dependency are added.
+The supplied arrow SVG is used unchanged, with its existing heading correction and fixed 48 × 46.5 display size. The viewport lays out street names across tile boundaries using [DM Sans](assets/DMSans-OFL.txt) for streets and [Liberation Sans](assets/Liberation-LICENSE.txt) for places. Names follow straight sections of the street and yield to the rider, other labels and map controls. One-way arrows use mapped bicycle overrides where available. They are display hints, not routing advice.
 
-![Offline Utrecht OSM cycling map](docs/utrecht.png)
+![Utrecht at zooms 12 through 17, at the same GPS fix](docs/utrecht-zooms.png)
+
+Zooms 12–13 show regional roads, places and signed bicycle routes. Zoom 14 adds neighbourhoods, cycleways and connecting roads. Zoom 15 introduces residential streets, pedestrian streets, more street names, repair points, numbered junctions and surface markings. Zooms 16–17 show finer paths, service roads and direction arrows. The catalogue bounds cover the detailed centre. Zooms 12–14 extend farther out to fill the display.
 
 ## Run
 
@@ -19,7 +21,7 @@ Use a current stable Rust toolchain on Linux. From the repository root, run `car
 | Zoom in | +, = or ↑ | `zoom-in` |
 | Zoom out | − (minus key) or ↓ | `zoom-out` |
 
-The included **fictional** map is for testing only. It spans zoom levels 14–16 around 0° N, 0° E. The map starts at the available level closest to 15. Zoom buttons skip unavailable levels and stop at either end.
+The included **fictional** map is for testing only. It spans zoom levels 14–16 around 0° N, 0° E. The map starts at the available level closest to 16. Zoom buttons skip unavailable levels and stop at either end.
 
 ## Connect a phone
 
@@ -61,9 +63,9 @@ Vector transfers stage on the same SD filesystem, sync acknowledged bytes, verif
 For a trusted, local preview of the included real OSM pilot, first validate it, then copy it into a disposable SD directory:
 
 ```sh
-cargo run --bin map-receiver -- --verify maps/utrecht-osm/nl-utrecht-centre-2026-12-31.mvmap
+cargo run --bin map-receiver -- --verify maps/utrecht-osm/nl-utrecht-centre-2027-01-01.mvmap
 mkdir -p .amp/in/orb-backup/preview-sd/installed
-cp maps/utrecht-osm/*.mvmap .amp/in/orb-backup/preview-sd/installed/
+cp maps/utrecht-osm/*.mvmap .amp/in/orb-backup/preview-sd/installed/nl-utrecht-centre.mvmap
 printf '52.09 5.12 90\n' > .amp/in/orb-backup/preview-gps
 MOVENDO_STORAGE_DIR=.amp/in/orb-backup/preview-sd MOVENDO_GPS_FILE=.amp/in/orb-backup/preview-gps cargo run
 ```
@@ -74,18 +76,17 @@ Manual copying is a development workflow for trusted packages, not an unvalidate
 
 Install Python 3 and `osmium-tool`. The builder accepts OSM XML or a Geofabrik PBF, filters cycling-relevant objects, indexes zlib-compressed tiles, writes the flat hierarchical catalog, and includes a corresponding ODbL database download. No tile service or phone-side generation is involved.
 
-The checked-in Utrecht pilot uses [Geofabrik's Utrecht extract](https://download.geofabrik.de/europe/netherlands/utrecht.html), replication timestamp 2026-12-30T21:21:26Z. Its filtered source is included, so this command reproduces the package without network access:
+The checked-in Utrecht pilot uses [Geofabrik's Utrecht extract](https://download.geofabrik.de/europe/netherlands/utrecht.html), replication timestamp 2026-12-31T21:24:20Z. Its filtered source is included, so this command reproduces the package without network access:
 
 ```sh
 mkdir -p .amp/in/orb-backup
-osmium cat maps/utrecht-osm/nl-utrecht-centre-2026-12-31.source.osm.pbf -o .amp/in/orb-backup/rebuild-source.osm --overwrite
-python3 tools/build_maps.py .amp/in/orb-backup/rebuild-source.osm .amp/in/orb-backup/rebuild \
-  --region-id nl-utrecht-centre --name 'Utrecht centre' --version 2026-12-31 \
-  --bounds 5.105,52.08,5.145,52.1 \
+python3 tools/build_maps.py maps/utrecht-osm/nl-utrecht-centre-2027-01-01.source.osm.pbf .amp/in/orb-backup/rebuild \
+  --filtered --region-id nl-utrecht-centre --name 'Utrecht centre' --version 2027-01-01 \
+  --bounds 5.105,52.08,5.145,52.1 --overview-bounds 5.059,52.035,5.181,52.145 \
   --source-url https://download.geofabrik.de/europe/netherlands/utrecht-latest.osm.pbf
 ```
 
-Use the original Geofabrik PBF directly to build another area, and repeat with different region IDs/bounds into the same output directory to extend its catalog. Convert a bundled, already-filtered PBF to XML as above to reproduce it exactly without extracting it a second time. `--zooms` defaults to `14,15,16`. Keep a version's input extract immutable. Packages are deterministic for the same source, parameters and builder; tests compare the exact shared fixture bytes. The renderer prioritizes cycleways (red), signed bicycle routes (green), numbered junctions, water, parks, repair points and mapped unpaved surfaces (brown dashes). This is map display only. It does not calculate routes, interpret access restrictions for navigation, assemble multipolygon holes or draw a complete cartographic basemap.
+Use the original Geofabrik PBF directly to build another area, and repeat with different region IDs/bounds into the same output directory to extend its catalog. Use `--filtered` only with a previously filtered PBF. The default zoom range is 12–17. Use `--zooms` to select levels or `--legacy` to reproduce the original 14–16 fixtures. The earlier real pilot is archived in `maps/utrecht-osm/legacy`. Install one version per region. Keep a version's input extract immutable. Packages are deterministic for the same source, parameters and builder; tests compare the exact shared fixture bytes. The renderer prioritizes cycleways (red), signed bicycle routes (green), numbered junctions, water, parks, repair points and mapped unpaved surfaces (brown dashes). This is map display only. It does not calculate routes, interpret access restrictions for navigation, assemble multipolygon holes or draw a complete cartographic basemap.
 
 Include **© OpenStreetMap contributors**, https://www.openstreetmap.org/copyright and **ODbL-1.0** with distributions. Publish the corresponding `database_url` file alongside every map package under ODbL. Production HTTPS hosting and refresh policy are not configured. `maps/utrecht-test` is synthetic geometry for transfer/cross-region tests, not real road data.
 
@@ -103,7 +104,9 @@ Run `cargo test` for navigation, exact builder fixtures, durable receiver/error 
 
 `cargo run --bin map-receiver -- SD_DIRECTORY` is an explicit host transport simulation: each stdin JSON line supplies `peer`, simulated `authorized`, and `control` (a fragment string), `data` (framed byte array) or `disconnect:true`; stdout returns the actual receiver status. This lets Connect test its real frames against the same implementation. The injected authorization flag is never exposed over Bluetooth.
 
-Measure vector redraws with `cargo run --release --bin map-benchmark -- SD_DIRECTORY 52.09 5.12 15`. It reports 100 full-viewport decoding/rasterization samples, excluding cache hits, GUI, Bluetooth and physical storage effects. Use `/usr/bin/time -v` to measure that process's peak RSS separately.
+To capture all six native 320 × 480 frames, run `MOVENDO_VECTOR_PREVIEW=/tmp cargo test --bin movendo-firmware utrecht_zoom_levels`. Convert each RGB file with ImageMagick, for example `magick -size 320x480 -depth 8 rgb:/tmp/16.rgb utrecht.png`.
+
+Measure vector redraws with `cargo run --release --bin map-benchmark -- SD_DIRECTORY 52.09 5.12 16`. It reports 100 full-viewport decoding/rasterization samples, excluding cache hits, GUI, Bluetooth and physical storage effects. Use `/usr/bin/time -v` to measure that process's peak RSS separately.
 
 To regenerate the PNG demo and synthetic headless previews with ImageMagick installed, run
 

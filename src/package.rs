@@ -77,11 +77,21 @@ pub struct Feature {
     pub points: Vec<[f32; 2]>,
     #[serde(default)]
     pub label: String,
+    #[serde(default)]
+    pub road: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub direction: i8,
+    #[serde(default)]
+    pub place: String,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Tile {
     pub features: Vec<Feature>,
+    #[serde(default)]
+    pub places: Vec<Feature>,
 }
 
 pub struct Package {
@@ -178,8 +188,9 @@ impl Package {
             return Err(invalid());
         }
         let tile: Tile = serde_json::from_slice(&raw)?;
-        for f in &tile.features {
+        for f in tile.features.iter().chain(&tile.places) {
             if ![
+                "place",
                 "road",
                 "cycleway",
                 "route",
@@ -197,6 +208,10 @@ impl Package {
                     .flatten()
                     .any(|x| !x.is_finite() || x.abs() > 100_000_000.)
                 || f.label.len() > 32
+                || f.name.len() > 256
+                || f.road.len() > 32
+                || f.place.len() > 32
+                || !(-1..=1).contains(&f.direction)
             {
                 return Err(invalid());
             }

@@ -37,6 +37,7 @@ export component AppWindow inherits Window {
     background: #e3e7e5;
     in property <[MapTile]> tiles;
     in property <image> nav-arrow;
+    in property <image> map-labels;
     in property <bool> demo;
     in property <bool> companion-connected;
     in property <bool> has-fix: true;
@@ -75,6 +76,12 @@ export component AppWindow inherits Window {
             width: 256px;
             height: 256px;
             source: tile.bitmap;
+        }
+
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.map-labels;
         }
 
         if root.has-fix: Image {

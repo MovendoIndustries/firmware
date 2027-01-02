@@ -112,16 +112,21 @@ pub struct Zoom {
 }
 
 impl Zoom {
+    const DEFAULT_LEVEL: u8 = 16;
+
     pub fn new(levels: Vec<u8>) -> Self {
         let index = levels
             .iter()
             .enumerate()
-            .min_by_key(|(_, z)| z.abs_diff(15))
+            .min_by_key(|(_, z)| z.abs_diff(Self::DEFAULT_LEVEL))
             .map_or(0, |(i, _)| i);
         Self { levels, index }
     }
     pub fn current(&self) -> u8 {
-        self.levels.get(self.index).copied().unwrap_or(15)
+        self.levels
+            .get(self.index)
+            .copied()
+            .unwrap_or(Self::DEFAULT_LEVEL)
     }
     pub fn step(&mut self, delta: isize) -> bool {
         let next = self.index.saturating_add_signed(delta);

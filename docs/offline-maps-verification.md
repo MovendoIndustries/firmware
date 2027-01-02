@@ -2,6 +2,10 @@
 
 The firmware prototype builds and draws local cycling maps, activates validated transfers without restarting, and reopens two installed regions without a phone. These results come from Linux host tests and native Slint rendering, not Energia hardware or physical-phone Bluetooth tests.
 
+## Utrecht cartography pilot, 2027-01-01
+
+The current centre package has 359 tiles across zooms 12–17, with a wider overview at 12–14. The largest decoded tile is 503,067 bytes. See the README for the offline rebuild and screenshot commands. The following measurements describe the earlier build archived under `maps/utrecht-osm/legacy`. They predate viewport labels and should not be used to estimate current performance.
+
 ## Packages reproduce from frozen input
 
 Measured on 2026-12-31 in the Linux x86-64 development orb. The real data came from Geofabrik's Utrecht extract, replication timestamp 2026-12-30T21:21:26Z. The original PBF SHA-256 was `623763da80de4c1979e7d6622090c83b7c2f225caaca1b7ccb6ddbdecc30e8aa`.
@@ -72,7 +76,7 @@ The supplied navy navigation SVG is byte-identical to the provided asset. Its he
 
 Native Utrecht and PNG demo views were checked at zooms 14, 15 and 16 after removing the entire zoom badge. At zoom 15, before/after pixel comparisons differ only within the former badge bounds in both maps. The small Utrecht-centre package lacks visible tiles `14/8424/5406` and `14/8425/5406` at the test fix, so its zoom-14 view retains the partial-coverage warning. The same viewport has complete tile coverage at zooms 15 and 16; this UI change does not alter map coverage or zoom behavior.
 
-The renderer has no place-name layers, so the supplied DM Sans place-label settings introduce no new layers or fonts. No Mapbox runtime dependency is used.
+The original renderer had no place-name layers, so the supplied DM Sans place-label settings introduced no new layers or fonts. No Mapbox runtime dependency is used.
 
 ## Hardware and hosting remain release gates
 

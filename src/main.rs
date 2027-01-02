@@ -4,7 +4,7 @@
 mod bluetooth;
 
 use movendo_firmware::{
-    maps::{LocalDirectory, MapBackend, MapImport, OfflineMap},
+    maps::{LocalDirectory, MapBackend, MapImport, OfflineMap, RenderedTile},
     navigation::{Fix, Gps, Key, MockGps, Zoom, visible},
 };
 use std::{cell::RefCell, env, path::PathBuf, rc::Rc, time::Duration};
@@ -15,7 +15,7 @@ struct Ride<M> {
     map: M,
     zoom: Zoom,
     fix: Option<Fix>,
-    visible_tiles: Vec<(Key, slint::Image)>,
+    visible_tiles: Vec<(Key, RenderedTile)>,
 }
 
 impl<M: MapBackend> Ride<M> {
@@ -24,6 +24,7 @@ impl<M: MapBackend> Ride<M> {
         ui.set_zoom(z.into());
         let Some(fix) = self.fix else {
             self.visible_tiles.clear();
+            ui.set_map_labels(Default::default());
             ui.set_warning("Waiting for GPS".into());
             ui.set_has_fix(false);
             ui.set_tiles(Default::default());
@@ -54,17 +55,15 @@ impl<M: MapBackend> Ride<M> {
         ui.set_tiles(Default::default());
         let mut tiles = Vec::with_capacity(expected);
         if !self.zoom.levels.is_empty() {
-            for pos in positions {
-                let cached = self.visible_tiles.iter().find(|(k, _)| *k == pos.key);
-                let bitmap = match cached {
-                    Some((_, image)) => Some(image.clone()),
-                    None => self.map.tile(pos.key).inspect(|image| {
-                        self.visible_tiles.push((pos.key, image.clone()));
-                    }),
-                };
-                if let Some(bitmap) = bitmap {
+            for pos in &positions {
+                if !self.visible_tiles.iter().any(|(k, _)| *k == pos.key)
+                    && let Some(tile) = self.map.tile(pos.key)
+                {
+                    self.visible_tiles.push((pos.key, tile));
+                }
+                if let Some((_, tile)) = self.visible_tiles.iter().find(|(k, _)| *k == pos.key) {
                     tiles.push(MapTile {
-                        bitmap,
+                        bitmap: tile.bitmap.clone(),
                         left: pos.left,
                         top: pos.top,
                     });
@@ -80,6 +79,11 @@ impl<M: MapBackend> Ride<M> {
         } else {
             ""
         };
+        ui.set_map_labels(movendo_firmware::labels::render(
+            &positions,
+            &self.visible_tiles,
+            width,
+        ));
         ui.set_warning(warning.into());
         ui.set_tiles(tiles.as_slice().into());
     }
@@ -205,6 +209,47 @@ mod tests {
         let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
         std::fs::write(path, bytes).unwrap();
     }
+    #[test]
+    fn utrecht_zoom_levels() {
+        let window = MinimalSoftwareWindow::new(Default::default());
+        slint::platform::set_platform(Box::new(Headless(window.clone()))).unwrap();
+        let ui = AppWindow::new().unwrap();
+        ui.show().unwrap();
+        window.set_size(slint::PhysicalSize::new(320, 480));
+        let sd = tempfile::tempdir().unwrap();
+        let installed = sd.path().join("installed");
+        std::fs::create_dir(&installed).unwrap();
+        std::fs::copy(
+            "maps/utrecht-osm/nl-utrecht-centre-2027-01-01.mvmap",
+            installed.join("utrecht.mvmap"),
+        )
+        .unwrap();
+        let map = OfflineMap::with_store(sd.path().into(), sd.path().into());
+        assert_eq!(map.levels(), vec![12, 13, 14, 15, 16, 17]);
+        let mut ride = Ride {
+            map,
+            zoom: Zoom::new(vec![12]),
+            fix: Fix::parse("52.09 5.12 90"),
+            visible_tiles: Vec::new(),
+        };
+        for z in 12..=17 {
+            ride.zoom = Zoom::new(vec![z]);
+            ride.refresh(&ui);
+            assert!(
+                ui.get_warning().is_empty(),
+                "zoom {z}: {}",
+                ui.get_warning()
+            );
+            if let Some(dir) = env::var_os("MOVENDO_VECTOR_PREVIEW") {
+                capture(&window, PathBuf::from(dir).join(format!("{z}.rgb")));
+            }
+            let overlay = ui.get_map_labels().to_rgba8().unwrap();
+            assert!(
+                overlay.as_bytes().chunks_exact(4).any(|p| p[3] > 200),
+                "no labels at zoom {z}"
+            );
+        }
+    }
 
     #[test]
     fn offline_ride() {
@@ -221,7 +266,7 @@ mod tests {
         assert!(ui.get_demo());
         ui.show().unwrap();
         window.set_size(slint::PhysicalSize::new(320, 480));
-        assert_eq!(ui.get_zoom(), 15);
+        assert_eq!(ui.get_zoom(), 16);
         assert_eq!(ui.get_tiles().row_count(), 4);
         assert!(ui.get_warning().is_empty());
 
@@ -314,6 +359,8 @@ mod tests {
         let source = || LocalDirectory(root.to_owned());
         let poll = start(&ui, source(), MockGps(None), root.into());
         assert!(!ui.get_demo());
+        assert_eq!(ui.get_zoom(), 16);
+        ui.invoke_zoom_out();
         assert_eq!(ui.get_zoom(), 14);
         ui.invoke_zoom_in();
         assert_eq!(ui.get_zoom(), 16);
@@ -378,6 +425,7 @@ mod tests {
             assert!(ride.visible_tiles.len() <= 9);
             let colored = ride.visible_tiles.iter().any(|(_, image)| {
                 image
+                    .bitmap
                     .to_rgba8()
                     .unwrap()
                     .as_bytes()

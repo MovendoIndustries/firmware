@@ -5,9 +5,14 @@ use slint_mapping::{TileKey, TileSource, projection::lonlat_to_tile, sources::Fi
 use std::path::{Path, PathBuf};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform};
 
+pub struct RenderedTile {
+    pub bitmap: Image,
+    pub annotations: Vec<Feature>,
+}
+
 pub trait MapBackend {
     fn project(&self, fix: Fix, zoom: u8) -> (f64, f64);
-    fn tile(&self, key: Key) -> Option<Image>;
+    fn tile(&self, key: Key) -> Option<RenderedTile>;
     fn demo(&self, fix: Fix, zoom: u8) -> bool;
     fn reload(&mut self) -> Option<Vec<u8>> {
         None
@@ -64,7 +69,7 @@ impl MapBackend for OfflineMap {
             })
     }
 
-    fn tile(&self, key: Key) -> Option<Image> {
+    fn tile(&self, key: Key) -> Option<RenderedTile> {
         let mut features = Vec::new();
         let mut found = false;
         for p in &self.packages {
@@ -72,13 +77,23 @@ impl MapBackend for OfflineMap {
                 Ok(Some(tile)) => {
                     found = true;
                     features.extend(tile.features);
+                    features.extend(tile.places);
                 }
                 Ok(None) => (),
                 Err(e) => eprintln!("Map tile rejected: {e}"),
             }
         }
         if found {
-            return Some(render(&mut features));
+            let bitmap = render(&mut features, key.z);
+            features.retain(|f| {
+                matches!(f.kind.as_str(), "junction" | "repair" | "place")
+                    || (matches!(f.kind.as_str(), "road" | "cycleway")
+                        && (!f.name.is_empty() || f.direction != 0))
+            });
+            return Some(RenderedTile {
+                bitmap,
+                annotations: features,
+            });
         }
         self.png
             .tile(TileKey {
@@ -87,6 +102,10 @@ impl MapBackend for OfflineMap {
                 z: key.z,
             })
             .filter(|image| image.size().width == 256 && image.size().height == 256)
+            .map(|bitmap| RenderedTile {
+                bitmap,
+                annotations: Vec::new(),
+            })
     }
 
     fn reload(&mut self) -> Option<Vec<u8>> {
@@ -152,10 +171,25 @@ pub fn levels(root: &Path) -> Vec<u8> {
     (0..=22).filter(|z| has_tile(root, *z)).collect()
 }
 
-fn render(features: &mut [Feature]) -> Image {
+// Pixel widths on the Energia display, from regional to street level.
+pub(crate) fn road_style(class: &str, z: u8) -> (u8, f32) {
+    let (rank, widths) = match class {
+        "motorway" | "trunk" | "primary" => (0, [1.5, 2., 2.5, 3.5, 5., 7.]),
+        "secondary" => (1, [1., 1.5, 2., 3., 4., 6.]),
+        "tertiary" => (2, [0., 1., 1.5, 2., 3., 5.]),
+        "" => (3, [0.8, 0.9, 1., 1.5, 2.6, 4.]),
+        "residential" | "living_street" | "pedestrian" => (3, [0., 0., 0., 1.5, 2.6, 4.]),
+        "service" => (4, [0., 0., 0., 0., 1.2, 2.]),
+        "footway" | "path" | "steps" | "track" => (5, [0., 0., 0., 0., 0.85, 1.3]),
+        _ => (3, [0., 0., 0.9, 1.5, 2.6, 4.]),
+    };
+    (rank, widths[z.clamp(12, 17) as usize - 12])
+}
+
+fn render(features: &mut [Feature], z: u8) -> Image {
     let mut pixmap = Pixmap::new(256, 256).unwrap();
     // Movendo Navigation day palette; raster demos keep their original colors.
-    pixmap.fill(Color::from_rgba8(0x9c, 0x78, 0x52, 255));
+    pixmap.fill(Color::from_rgba8(0xff, 0xeb, 0xd7, 255));
     let rank = |kind: &str| match kind {
         "park" => 0,
         "water" => 1,
@@ -168,100 +202,125 @@ fn render(features: &mut [Feature]) -> Image {
     };
     features.sort_by_key(|f| rank(&f.kind));
     let mut markers: Vec<(f32, f32)> = Vec::new();
-    for f in features {
-        let mut paint = Paint {
-            anti_alias: true,
-            ..Default::default()
-        };
-        let (rgb, width) = match f.kind.as_str() {
-            "park" => ([0x52, 0x9c, 0x98], 0.),
-            "water" => ([0x52, 0x71, 0x9c], 0.),
-            "waterline" => ([0x52, 0x71, 0x9c], 5.),
-            "road" => ([255, 255, 255], 5.),
-            "cycleway" => ([217, 87, 75], 3.),
-            "route" => ([33, 137, 91], 2.),
-            "unpaved" => ([157, 111, 64], 2.),
-            _ => ([24, 106, 72], 1.),
-        };
-        paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
-        let [x, y] = f.points[0];
-        if f.kind == "junction" || f.kind == "repair" {
-            if markers
-                .iter()
-                .any(|(mx, my)| (x - mx).powi(2) + (y - my).powi(2) < 24. * 24.)
+    // Draw casings underneath the full street network to keep junctions open.
+    for layer in 0..3 {
+        for f in features.iter() {
+            let rank = rank(&f.kind);
+            if f.kind == "place"
+                || !match layer {
+                    0 => rank < 3,
+                    1 => rank == 3,
+                    _ => rank >= 3,
+                }
             {
                 continue;
             }
-            markers.push((x, y));
-            let radius = if f.kind == "junction" { 10. } else { 7. };
-            let Some(circle) = PathBuilder::from_circle(x, y, radius) else {
+            let (priority, road_width) = road_style(&f.road, z);
+            let zoom = z.clamp(12, 17) as usize - 12;
+            if rank == 3 && (road_width == 0. || (layer == 1 && priority > 4)) {
                 continue;
-            };
-            pixmap.fill_path(
-                &circle,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-            paint.set_color_rgba8(255, 255, 255, 255);
-            if f.kind == "junction" {
-                draw_digits(&mut pixmap, &f.label, x, y, &paint);
-            } else {
-                for (dx, dy, w, h) in [(-4., -1., 8., 2.), (-1., -4., 2., 8.)] {
-                    if let Some(r) = tiny_skia::Rect::from_xywh(x + dx, y + dy, w, h) {
-                        pixmap.fill_rect(r, &paint, Transform::identity(), None);
-                    }
-                }
             }
-            continue;
-        }
-        let mut path = PathBuilder::new();
-        path.move_to(x, y);
-        for [x, y] in &f.points[1..] {
-            path.line_to(*x, *y);
-        }
-        if width == 0. {
-            path.close();
-        }
-        let Some(path) = path.finish() else {
-            continue;
-        };
-        if width == 0. {
-            pixmap.fill_path(
-                &path,
-                &paint,
-                FillRule::EvenOdd,
-                Transform::identity(),
-                None,
-            );
-        } else {
-            let stroke = Stroke {
-                width,
-                dash: if f.kind == "unpaved" {
-                    StrokeDash::new(vec![3., 4.], 0.)
-                } else {
-                    None
-                },
+            let mut paint = Paint {
+                anti_alias: true,
                 ..Default::default()
             };
-            // Keep cycling and surface markings legible on saturated land,
-            // greenspace and water without changing their semantic colors.
-            if matches!(f.kind.as_str(), "cycleway" | "route" | "unpaved") {
-                let mut casing = paint.clone();
-                casing.set_color_rgba8(255, 255, 255, 255);
-                pixmap.stroke_path(
-                    &path,
-                    &casing,
-                    &Stroke {
-                        width: width + 2.,
-                        ..stroke.clone()
-                    },
+            let (rgb, width) = match f.kind.as_str() {
+                "park" => ([0x93, 0xf3, 0xef], 0.),
+                "water" => ([0x93, 0xbb, 0xf3], 0.),
+                "waterline" => ([0x93, 0xbb, 0xf3], [0.65, 0.9, 1.25, 2., 3., 5.][zoom]),
+                "road" if priority == 5 => ([145, 127, 110], road_width),
+                "road" => ([255, 255, 255], road_width),
+                "cycleway" => ([217, 87, 75], [1., 1., 1.1, 1.6, 2., 3.][zoom]),
+                "route" => ([33, 137, 91], [1., 1.2, 1.4, 2., 2.2, 2.5][zoom]),
+                "unpaved" => ([157, 111, 64], 2.),
+                _ => ([24, 106, 72], 1.),
+            };
+            paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
+            let [x, y] = f.points[0];
+            if f.kind == "junction" || f.kind == "repair" {
+                if markers
+                    .iter()
+                    .any(|(mx, my)| (x - mx).powi(2) + (y - my).powi(2) < 24. * 24.)
+                {
+                    continue;
+                }
+                markers.push((x, y));
+                let radius = if f.kind == "junction" { 10. } else { 7. };
+                let Some(circle) = PathBuilder::from_circle(x, y, radius) else {
+                    continue;
+                };
+                pixmap.fill_path(
+                    &circle,
+                    &paint,
+                    FillRule::Winding,
                     Transform::identity(),
                     None,
                 );
+                paint.set_color_rgba8(255, 255, 255, 255);
+                if f.kind == "junction" {
+                    draw_digits(&mut pixmap, &f.label, x, y, &paint);
+                } else {
+                    for (dx, dy, w, h) in [(-4., -1., 8., 2.), (-1., -4., 2., 8.)] {
+                        if let Some(r) = tiny_skia::Rect::from_xywh(x + dx, y + dy, w, h) {
+                            pixmap.fill_rect(r, &paint, Transform::identity(), None);
+                        }
+                    }
+                }
+                continue;
             }
-            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            let mut path = PathBuilder::new();
+            path.move_to(x, y);
+            for [x, y] in &f.points[1..] {
+                path.line_to(*x, *y);
+            }
+
+            if width == 0. {
+                path.close();
+            }
+            let Some(path) = path.finish() else {
+                continue;
+            };
+            if width == 0. {
+                pixmap.fill_path(
+                    &path,
+                    &paint,
+                    FillRule::EvenOdd,
+                    Transform::identity(),
+                    None,
+                );
+            } else {
+                if layer == 1 {
+                    paint.set_color_rgba8(0x16, 0x2e, 0x36, 95);
+                }
+                let stroke = Stroke {
+                    line_join: tiny_skia::LineJoin::Round,
+                    line_cap: tiny_skia::LineCap::Round,
+                    width: if layer == 1 { width + 1.35 } else { width },
+                    dash: if f.kind == "unpaved" || (priority == 5 && f.kind == "road") {
+                        StrokeDash::new(vec![3., 4.], 0.)
+                    } else {
+                        None
+                    },
+                    ..Default::default()
+                };
+                // Keep cycling and surface markings legible on saturated land,
+                // greenspace and water without changing their semantic colors.
+                if matches!(f.kind.as_str(), "cycleway" | "route" | "unpaved") {
+                    let mut casing = paint.clone();
+                    casing.set_color_rgba8(255, 255, 255, 255);
+                    pixmap.stroke_path(
+                        &path,
+                        &casing,
+                        &Stroke {
+                            width: width + if z < 15 { 0.8 } else { 1.6 },
+                            ..stroke.clone()
+                        },
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            }
         }
     }
     Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
