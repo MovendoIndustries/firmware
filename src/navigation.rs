@@ -82,16 +82,32 @@ pub struct Placement {
 
 // Project once and round the viewport origin, so adjacent tiles share an edge.
 pub fn visible((x, y): (f64, f64), z: u8) -> Vec<Placement> {
+    viewport((x, y), z, &Default::default())
+}
+
+pub fn viewport((x, y): (f64, f64), z: u8, view: &crate::riding::View) -> Vec<Placement> {
+    let corners = view.corners();
+    let min = |axis: usize| {
+        corners
+            .iter()
+            .map(|p| p[axis].floor() as i64)
+            .min()
+            .unwrap()
+    };
+    let max = |axis: usize| corners.iter().map(|p| p[axis].ceil() as i64).max().unwrap();
     let n = 1i64 << z;
     let left = (x * TILE as f64).round() as i64 - i64::from(WIDTH / 2);
     let top = (y * TILE as f64).round() as i64 - i64::from(HEIGHT / 2);
     let size = i64::from(TILE);
     let mut tiles = Vec::with_capacity(9);
-    for row in top.div_euclid(size)..=(top + i64::from(HEIGHT) - 1).div_euclid(size) {
+    for row in (top + min(1)).div_euclid(size)..=(top + max(1) - 1).div_euclid(size) {
         if !(0..n).contains(&row) {
             continue;
         }
-        for col in left.div_euclid(size)..=(left + i64::from(WIDTH) - 1).div_euclid(size) {
+        for col in (left + min(0)).div_euclid(size)..=(left + max(0) - 1).div_euclid(size) {
+            if !view.intersects((col * size - left) as i32, (row * size - top) as i32) {
+                continue;
+            }
             tiles.push(Placement {
                 key: Key {
                     x: col.rem_euclid(n) as u32,
@@ -112,16 +128,29 @@ pub struct Zoom {
 }
 
 impl Zoom {
+    const DEFAULT_LEVEL: u8 = 16;
+
     pub fn new(levels: Vec<u8>) -> Self {
         let index = levels
             .iter()
             .enumerate()
-            .min_by_key(|(_, z)| z.abs_diff(15))
+            .min_by_key(|(_, z)| z.abs_diff(Self::DEFAULT_LEVEL))
             .map_or(0, |(i, _)| i);
         Self { levels, index }
     }
+    pub fn nearest(&mut self, level: u8) {
+        self.index = self
+            .levels
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, z)| z.abs_diff(level))
+            .map_or(0, |(i, _)| i);
+    }
     pub fn current(&self) -> u8 {
-        self.levels.get(self.index).copied().unwrap_or(15)
+        self.levels
+            .get(self.index)
+            .copied()
+            .unwrap_or(Self::DEFAULT_LEVEL)
     }
     pub fn step(&mut self, delta: isize) -> bool {
         let next = self.index.saturating_add_signed(delta);

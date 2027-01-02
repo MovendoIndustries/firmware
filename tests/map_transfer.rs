@@ -164,6 +164,7 @@ fn builder_reproduces_the_shared_package_bytes_and_catalog_checksums() {
         let status = std::process::Command::new("python3")
             .args([
                 "tools/build_maps.py",
+                "--legacy",
                 "maps/utrecht-test/source.osm",
                 output.path().to_str().unwrap(),
                 "--region-id",

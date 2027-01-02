@@ -23,10 +23,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let start = Instant::now();
         // The real viewport retains at most these nine rendered tiles. Drop them
         // each iteration to measure full vector decoding/rasterization, not cache hits.
-        let images: Vec<_> = visible(map.project(fix, z), z)
-            .into_iter()
-            .filter_map(|p| map.tile(p.key))
+        let positions = visible(map.project(fix, z), z);
+        let images: Vec<_> = positions
+            .iter()
+            .filter_map(|p| map.tile(p.key).map(|t| (p.key, t)))
             .collect();
+        std::hint::black_box(movendo_firmware::labels::render(
+            &positions,
+            &images,
+            fix.scale(z).0,
+        ));
         count = images.len();
         samples.push(start.elapsed().as_secs_f64() * 1000.);
         std::hint::black_box(images);

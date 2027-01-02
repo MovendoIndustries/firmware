@@ -2,6 +2,10 @@
 
 The firmware prototype builds and draws local cycling maps, activates validated transfers without restarting, and reopens two installed regions without a phone. These results come from Linux host tests and native Slint rendering, not Energia hardware or physical-phone Bluetooth tests.
 
+## Utrecht cartography pilot, 2027-01-01
+
+The current centre package has 359 tiles across zooms 12–17, with a wider overview at 12–14. The largest decoded tile is 503,067 bytes. See the README for the offline rebuild and screenshot commands. The following measurements describe the earlier build archived under `maps/utrecht-osm/legacy`. They predate viewport labels and should not be used to estimate current performance.
+
 ## Packages reproduce from frozen input
 
 Measured on 2026-12-31 in the Linux x86-64 development orb. The real data came from Geofabrik's Utrecht extract, replication timestamp 2026-12-30T21:21:26Z. The original PBF SHA-256 was `623763da80de4c1979e7d6622090c83b7c2f225caaca1b7ccb6ddbdecc30e8aa`.
@@ -72,7 +76,7 @@ The supplied navy navigation SVG is byte-identical to the provided asset. Its he
 
 Native Utrecht and PNG demo views were checked at zooms 14, 15 and 16 after removing the entire zoom badge. At zoom 15, before/after pixel comparisons differ only within the former badge bounds in both maps. The small Utrecht-centre package lacks visible tiles `14/8424/5406` and `14/8425/5406` at the test fix, so its zoom-14 view retains the partial-coverage warning. The same viewport has complete tile coverage at zooms 15 and 16; this UI change does not alter map coverage or zoom behavior.
 
-The renderer has no place-name layers, so the supplied DM Sans place-label settings introduce no new layers or fonts. No Mapbox runtime dependency is used.
+The original renderer had no place-name layers, so the supplied DM Sans place-label settings introduced no new layers or fonts. No Mapbox runtime dependency is used.
 
 ## Hardware and hosting remain release gates
 
@@ -81,3 +85,21 @@ There was no Bluetooth adapter in the orb. Physical Android/iPhone numeric compa
 Do not choose a province-wide Bluetooth download on these timings alone. The package is 196.43 MB and the protocol uses durable response writes; measure real throughput and battery cost before choosing production region sizes. Production HTTPS hosting, bandwidth and refresh policy are not configured. The builder includes OSM attribution, ODbL notices and corresponding downloadable source databases; publish those sources with distributed packages.
 
 This remains a desktop standard-library/BlueZ implementation. It does not supply MCU Bluetooth or SD drivers, route calculation, cycling access-rule interpretation, multipolygon holes or a complete cartographic basemap. The synthetic fixture is not navigable road data.
+
+## Discovery, distribution and camera verification
+
+The protected inventory extension is covered by the terminal-page, authorization error and expiry checks in `src/bluetooth.rs`. Connect simulation covers a sparse GPX crossing, adjacent and overlapping bounds, a simulated missing tile, older inventory formats, stale location and a catalogue rollback. Contact with a production endpoint is unnecessary.
+
+The static origin was built locally with Python 3, osmium-tool 1.18 and the pinned filtered PBF. Two independent builds reproduced the pilot's 7,024,218 bytes and SHA-256 `dc30534dbdb2f55459984d3cda3af718cfd49219162bd9ac2689fac68c1ee793`. Receiver validation ran before activation. The catalogue snapshot is `651fab1da4fbb92a97b76d34a2ba8652d8404477cf2c6125b8aa3464217a8b91`. The Connect loopback TLS test fetched the staged catalogue and verified the package. Synthetic release tests exercise re-publication, rollback, a corrupt database and an unexpected source hash.
+
+For interoperation, run the following in the sibling Connect checkout after building map-receiver. Use a disposable filesystem reporting less than 1 MiB free for the low-storage test. In Cloud the host had no such mount, so a process-local statvfs shim reported 512 KiB only under the test directory. This exercises the receiver's reserve check without testing physical exhaustion.
+
+```sh
+MOVENDO_RECEIVER="$PWD/../firmware/target/debug/map-receiver" \
+MOVENDO_LOW_SPACE_ROOT=/path/to/small-volume \
+MOVENDO_UTRECHT_DIR="$PWD/../firmware/maps/utrecht-osm" \
+MOVENDO_TEST_ORIGIN=/tmp/movendo-origin \
+cargo test --locked --features simulation -- --include-ignored --test-threads=1
+```
+
+The Utrecht render test exports heading.rgb, fast.rgb and turn.rgb in addition to the six default frames. Tests check tile boundaries across bearings, heading wrap, stationary motion, loss of GPS, speed and turn hysteresis, manual zoom and opaque rotated coverage. On the Linux software renderer the six reference frames matched outside the system-font compass, scale and attribution areas. DM Sans map names and the base cartography stayed unchanged. Desktop rendering times include debug CPU rasterization and are unsuitable for sizing the device. Measure frame times, memory, SD access and battery life with the target panel and actual ride data.

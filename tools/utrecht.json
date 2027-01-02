@@ -1,0 +1,13 @@
+[
+  {
+    "region_id": "nl-utrecht-centre",
+    "name": "Utrecht centre",
+    "version": "2027-01-01",
+    "bounds": "5.105,52.08,5.145,52.1",
+    "overview_bounds": "5.059,52.035,5.181,52.145",
+    "source": "../maps/utrecht-osm/nl-utrecht-centre-2027-01-01.source.osm.pbf",
+    "sha256": "39ae89556cb7a6d1faa5cd9359b59999363da2c6101a5c22b68d59b874297d8c",
+    "filtered": true,
+    "source_url": "https://download.geofabrik.de/europe/netherlands/utrecht-latest.osm.pbf"
+  }
+]

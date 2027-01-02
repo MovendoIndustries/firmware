@@ -1,12 +1,14 @@
 # Offline maps v1
 
-This contract is shared with Movendo Connect. All integers are non-negative, all hashes are lowercase SHA-256 hex, and byte offsets count the exact downloaded package bytes. The existing service and `MOVENDO/1` greeting remain unchanged; a greeting never authorizes map access.
+This contract is shared with Movendo Connect. Transport integers are non-negative, all hashes are lowercase SHA-256 hex, and byte offsets count the exact downloaded package bytes. The existing service and `MOVENDO/1` greeting remain unchanged; a greeting never authorizes map access.
 
 ## Catalog and package
 
 The UTF-8 JSON catalog has `schema: 1`, `attribution: "© OpenStreetMap contributors"`, `license: "ODbL-1.0"`, `source_url`, and `regions`. Each region has `id`, `name`, `parent_id` (null at the root), `bounds` ([west,south,east,north]), and `package` (null for folders). A package has `version` (opaque string), `size` (bytes), `sha256`, and `url` (relative to the catalog or absolute HTTPS). Optional `database_url` points to the corresponding ODbL source/derived extract; do not transfer it to Energia. The hierarchy is Europe → Netherlands → Utrecht → selectable regions. Clients must resolve URLs against the catalog, require HTTPS outside explicit local tests, and verify size and hash before sending.
 
 A `.mvmap` is: 8 bytes ASCII `MVMAP001`, a little-endian u32 manifest length, that many UTF-8 JSON manifest bytes, then concatenated zlib-compressed tile blobs. The manifest has `schema: 1`, `region_id`, `version`, `bounds`, `attribution`, `license`, `source_url`, and `tiles`. Each tile index entry has `z`, `x`, `y`, `offset` (relative to the start of the blob section), `length` (compressed bytes), `raw_length`, and `sha256` (compressed blob). A decompressed tile is JSON `{ "features": [...] }`; features have `kind` (`road`, `cycleway`, `route`, `water`, `waterline`, `park`, `unpaved`, `repair`, `junction`), `points` (tile-local pixel coordinate pairs), and optional `label`. Water/park features are polygons; waterline and roads are polylines; repair/junction features are points. Coordinates may extend outside 0..256 for clipping. Packages include empty tiles inside coverage. v1 limits: manifest ≤4 MiB, ≤100,000 tiles, compressed tile ≤256 KiB, decompressed tile ≤1 MiB, package ≤512 MiB, zoom 0..22. Region IDs and versions use only ASCII letters, digits, hyphens, underscores and dots (1..80 characters; neither `.` nor `..`).
+
+Optional cartography fields preserve the original v1 transport and feature kinds. Roads may include `road` (OSM class, up to 32 bytes), `name` (up to 256 UTF-8 bytes) and `direction` (1 along the points, −1 against them, 0 or absent for no arrow). Tiles may include a separate `places` array of point features with `kind: "place"`, `name`, `place` (OSM class up to 32 bytes) and `points`. Older readers ignore these fields. The catalogue reports detailed bounds even when overview tiles extend beyond them.
 
 ## Bluetooth security
 
@@ -58,3 +60,7 @@ The builder accepts OSM XML or Geofabrik `.osm.pbf` (via osmium-tool), clips a s
 ### Wi-Fi-only diagnostics
 
 A receiver started with `MOVENDO_WIFI_ONLY=1` advertises `wifi_only: true` in a successful begin status instead of Bluetooth data capabilities. It rejects both ordinary and windowed Bluetooth map frames with `wifi_only`. A missing `wifi` flag while strict means the network path is unavailable. Listener creation failure returns `wifi_listener`. The client also supports a compile-time strict override. If either side requires Wi-Fi, fail on an unavailable endpoint, connection or TLS failure, or an incomplete post-upload checkpoint. Keep the staging journal for a new begin. Neither side logs the ticket. The optional `MOVENDO_WIFI_PORT` overrides the listener port.
+
+### Optional recent coverage hint
+
+Linux Energia retains one missing rider tile location in RAM for up to 24 hours or until restart. Only locally confirmed, authenticated paired phones may read it. On a successful terminal list page with `installed:null`, protected BLE status may include `gap_e2:[512,5209]` (longitude then latitude rounded to hundredths of a degree). No timestamp, trail or device log is transmitted. Older peers omit or ignore this field. Connect treats it as approximate, clears it on disconnect and compares it against regions locally. It never initiates a download.

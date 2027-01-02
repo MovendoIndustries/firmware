@@ -54,7 +54,51 @@ def read_osm(path):
     return nodes, ways, routes
 
 
-def features(path):
+# Minimum street and name zooms.
+ROADS = {
+    "motorway": (12, 14), "trunk": (12, 14), "primary": (12, 14),
+    "secondary": (12, 14), "tertiary": (13, 14), "cycleway": (14, 15),
+    "residential": (14, 15), "living_street": (14, 15), "unclassified": (14, 15),
+    "service": (16, 17), "track": (16, 17), "pedestrian": (14, 15),
+    "footway": (16, 17), "path": (16, 17), "steps": (17, 17),
+}
+
+
+def street(tags):
+    highway = tags["highway"]
+    road = highway.removesuffix("_link")
+    if road not in ROADS or tags.get("area") == "yes":
+        return None
+    if road in ("path", "footway") and tags.get("bicycle") == "designated":
+        road = "cycleway"
+    direction = tags.get("oneway:bicycle", tags.get("oneway"))
+    if tags.get("cycleway", "").startswith("opposite") and "oneway:bicycle" not in tags:
+        direction = "no"
+    if direction is None and tags.get("junction") == "roundabout":
+        direction = "yes"
+    return dict(road=road, name=(tags.get("name") or tags.get("ref", ""))[:64],
+                direction={"yes": 1, "true": 1, "1": 1, "-1": -1}.get(direction, 0))
+
+
+def at_zoom(f, z):
+    kind = f["kind"]
+    if kind == "place":
+        lo, hi = {"city": (12, 13), "town": (12, 13), "village": (12, 14),
+                  "suburb": (13, 14), "neighbourhood": (14, 14)}[f["place"]]
+        return f if lo <= z <= hi else None
+    if "road" in f:
+        start, named = ROADS[f["road"]]
+        if z < start:
+            return None
+        f = f.copy()
+        if z < named or not f["name"]:
+            del f["name"]
+        if z < 16 or not f["direction"]:
+            del f["direction"]
+    return f
+
+
+def features(path, legacy):
     nodes, ways, routes = read_osm(path)
     result = []
     for ident, (refs, tags) in ways.items():
@@ -70,15 +114,22 @@ def features(path):
             kinds.append("waterline")
         if tags.get("leisure") in ("park", "garden") or tags.get("landuse") in ("forest", "grass", "meadow", "recreation_ground"):
             kinds.append("park")
-        if highway and highway not in ("motorway", "motorway_link", "construction", "proposed"):
+        if legacy and highway and highway not in ("motorway", "motorway_link", "construction", "proposed"):
             kinds.append("cycleway" if highway == "cycleway" or tags.get("bicycle") == "designated" else "road")
             if tags.get("surface") in ("unpaved", "gravel", "dirt", "sand", "ground", "compacted", "fine_gravel", "cobblestone"):
                 kinds.append("unpaved")
+        if not legacy and highway and (details := street(tags)):
+            kind = "cycleway" if details["road"] == "cycleway" else "road"
+            result.append(dict(kind=kind, points=pts, **details))
+            if tags.get("surface") in ("unpaved", "gravel", "dirt", "sand", "ground", "compacted", "fine_gravel", "cobblestone"):
+                result.append(dict(kind="unpaved", points=pts, **details))
         if ident in routes:
             kinds.append("route")
         for kind in kinds:
             result.append({"kind": kind, "points": pts})
     for lon, lat, tags in nodes.values():
+        if not legacy and tags.get("place") in ("city", "town", "village", "suburb", "neighbourhood") and tags.get("name"):
+            result.append(dict(kind="place", place=tags["place"], name=tags["name"][:64], points=[[lon, lat]]))
         if tags.get("amenity") == "bicycle_repair_station" or (
                 tags.get("shop") == "bicycle" and tags.get("service:bicycle:repair") == "yes"):
             result.append({"kind": "repair", "points": [[lon, lat]]})
@@ -88,38 +139,58 @@ def features(path):
     return result
 
 
-def build(source, output, region_id, version, bounds, zooms, source_url):
+def build(source, output, region_id, version, bounds, zooms, source_url, legacy, overview):
     print("Reading cycling geometry", file=sys.stderr)
-    all_features = features(source)
+    all_features = features(source, legacy)
     index, blobs, offset = [], [], 0
     for z in zooms:
         print(f"Building zoom {z}: {len(all_features)} features", file=sys.stderr)
-        west, south, east, north = bounds
+        west, south, east, north = overview if overview and z < 15 else bounds
         x0, y0 = project(west, north, z)
         x1, y1 = project(east, south, z)
         tiles = {(x, y): [] for x in range(math.floor(x0), math.ceil(x1)) for y in range(math.floor(y0), math.ceil(y1))}
         if len(index) + len(tiles) > 100000:
             raise ValueError("region exceeds v1 tile limit; split it into smaller regions")
-        for f in all_features:
+        margin = .008 if legacy else 12 / 256
+        for original in all_features:
+            f = at_zoom(original, z)
+            if not f:
+                continue
             if z < 15 and f["kind"] in ("repair", "junction", "unpaved"):
                 continue
             points = [project(*p, z) for p in f["points"]]
+            if not legacy and z <= 15 and len(points) > 2:
+                # Radial simplification in projected pixels, preserving endpoints.
+                kept = [points[0]]
+                for point in points[1:-1]:
+                    if math.dist(kept[-1], point) * 256 >= 1.25:
+                        kept.append(point)
+                if len(kept) == 1 and math.dist(kept[0], points[-1]) * 256 < 1:
+                    continue
+                points = kept + [points[-1]]
             fx0, fy0 = map(min, zip(*points))
             fx1, fy1 = map(max, zip(*points))
+            if not legacy and z <= 15 and f["kind"] in ("park", "water"):
+                if (fx1 - fx0) * (fy1 - fy0) * 256**2 < {12: 40, 13: 20, 14: 8}.get(z, 3):
+                    continue
             # Tile extent filtering preserves complete polygon/line geometry and
-            # lets the renderer clip edges. Two-pixel margin prevents seam gaps.
-            for x in range(max(math.floor(x0), math.floor(fx0 - .008)), min(math.ceil(x1), math.floor(fx1 + .008) + 1)):
-                for y in range(max(math.floor(y0), math.floor(fy0 - .008)), min(math.ceil(y1), math.floor(fy1 + .008) + 1)):
+            # lets the renderer clip edges. A symbol margin prevents seam gaps.
+            for x in range(max(math.floor(x0), math.floor(fx0 - margin)), min(math.ceil(x1), math.floor(fx1 + margin) + 1)):
+                for y in range(max(math.floor(y0), math.floor(fy0 - margin)), min(math.ceil(y1), math.floor(fy1 + margin) + 1)):
                     # Keep shared geometry references while bucketing. Materialize
                     # tile-local coordinates for only one tile at a time.
                     tiles[x, y].append((f, points))
         for (x, y), candidates in sorted(tiles.items()):
             fs = [{**f, "points": [[round((px - x) * 256, 2), round((py - y) * 256, 2)] for px, py in points]}
                   for f, points in candidates]
-            raw = encoded({"features": fs})
+            tile = {"features": [f for f in fs if f["kind"] != "place"]}
+            places = [f for f in fs if f["kind"] == "place"]
+            if places:
+                tile["places"] = places
+            raw = encoded(tile)
             blob = zlib.compress(raw, level=9)
             if len(raw) > 1024 * 1024 or len(blob) > 256 * 1024:
-                raise ValueError(f"tile {z}/{x}/{y} exceeds v1 limits; use smaller regions/higher minimum zoom")
+                raise ValueError(f"tile {z}/{x}/{y} exceeds v1 limits ({len(raw)} raw, {len(blob)} compressed); use smaller regions/higher minimum zoom")
             index.append(dict(z=z, x=x, y=y, offset=offset, length=len(blob), raw_length=len(raw), sha256=hashlib.sha256(blob).hexdigest()))
             blobs.append(blob)
             offset += len(blob)
@@ -144,7 +215,10 @@ def main():
     p.add_argument("--name", required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--bounds", required=True, help="west,south,east,north")
-    p.add_argument("--zooms", default="14,15,16")
+    p.add_argument("--zooms")
+    p.add_argument("--legacy", action="store_true", help="reproduce original v1 fixtures")
+    p.add_argument("--filtered", action="store_true", help="reuse a prefiltered PBF verbatim")
+    p.add_argument("--overview-bounds", help="expanded source coverage for zooms below 15")
     p.add_argument("--source-url", required=True)
     a = p.parse_args()
     for value in (a.region_id, a.version):
@@ -153,6 +227,13 @@ def main():
     bounds = list(map(float, a.bounds.split(",")))
     if len(bounds) != 4 or not (-180 <= bounds[0] < bounds[2] <= 180 and -85.05112878 <= bounds[1] < bounds[3] <= 85.05112878):
         p.error("invalid bounds")
+    overview = list(map(float, a.overview_bounds.split(","))) if a.overview_bounds else None
+    if overview is not None and not (len(overview) == 4 and -180 <= overview[0] <= bounds[0]
+            and -85.05112878 <= overview[1] <= bounds[1] and bounds[2] <= overview[2] <= 180
+            and bounds[3] <= overview[3] <= 85.05112878):
+        p.error("overview must contain detailed bounds")
+    if not a.zooms:
+        a.zooms = "14,15,16" if a.legacy else "12,13,14,15,16,17"
     zooms = sorted(set(map(int, a.zooms.split(","))))
     if not zooms or min(zooms) < 0 or max(zooms) > 22:
         p.error("invalid zooms")
@@ -164,20 +245,23 @@ def main():
             cropped = Path(temp) / "region.osm.pbf"
             filtered = Path(temp) / "cycling.osm.pbf"
             xml = Path(temp) / "region.osm"
-            subprocess.run(["osmium", "extract", "-b", a.bounds, "-s", "smart", str(a.source), "-o", str(cropped)], check=True)
-            # Exclude buildings/addresses and their otherwise-unused millions of
-            # nodes before XML/Python. Referenced geometry is retained by osmium.
-            subprocess.run(["osmium", "tags-filter", str(cropped),
-                            "w/highway", "w/waterway", "w/natural=water", "w/leisure=park,garden",
-                            "w/landuse=forest,grass,meadow,recreation_ground", "r/route=bicycle",
-                            "n/amenity=bicycle_repair_station", "n/shop=bicycle", "n/rcn_ref", "n/lcn_ref",
-                            "-o", str(filtered)], check=True)
+            if a.filtered:
+                filtered = a.source
+            else:
+                subprocess.run(["osmium", "extract", "-b", a.overview_bounds or a.bounds, "-s", "smart", str(a.source), "-o", str(cropped)], check=True)
+                # Exclude buildings/addresses and their otherwise-unused millions of
+                # nodes before XML/Python. Referenced geometry is retained by osmium.
+                subprocess.run(["osmium", "tags-filter", str(cropped),
+                                "w/highway", "w/waterway", "w/natural=water", "w/leisure=park,garden",
+                                "w/landuse=forest,grass,meadow,recreation_ground", "r/route=bicycle",
+                                "n/amenity=bicycle_repair_station", "n/shop=bicycle", "n/rcn_ref", "n/lcn_ref",
+                                "n/place=city,town,village,suburb,neighbourhood", "-o", str(filtered)], check=True)
             subprocess.run(["osmium", "cat", str(filtered), "-o", str(xml)], check=True)
-            package = build(xml, output, a.region_id, a.version, bounds, zooms, a.source_url)
+            package = build(xml, output, a.region_id, a.version, bounds, zooms, a.source_url, a.legacy, overview)
             database = output.with_suffix(".source.osm.pbf")
             shutil.copyfile(filtered, database)
     else:
-        package = build(a.source, output, a.region_id, a.version, bounds, zooms, a.source_url)
+        package = build(a.source, output, a.region_id, a.version, bounds, zooms, a.source_url, a.legacy, overview)
         database = output.with_suffix(".source.osm")
         shutil.copyfile(a.source, database)
     package["database_url"] = database.name
